@@ -62,6 +62,7 @@ class GpuInfo:
     memory_mhz: Optional[int] = None
     power_w: Optional[float] = None
     power_limit_w: Optional[float] = None
+    power_limit_writable: bool = False
     power_default_w: Optional[float] = None
     power_min_w: Optional[float] = None
     power_max_w: Optional[float] = None
@@ -140,10 +141,17 @@ class NvmlController:
         if self._lib.nvmlDeviceGetPowerUsage(handle, ctypes.byref(pwr)) == 0:
             info.power_w = round(pwr.value / 1000.0, 1)
 
+        if hasattr(self._lib, "nvmlDeviceGetPowerManagementLimit"):
+            plim_cfg = ctypes.c_uint()
+            if self._lib.nvmlDeviceGetPowerManagementLimit(handle, ctypes.byref(plim_cfg)) == 0:
+                info.power_limit_writable = True
+                info.power_limit_w = round(plim_cfg.value / 1000.0, 1)
+
         if hasattr(self._lib, "nvmlDeviceGetEnforcedPowerLimit"):
             plim = ctypes.c_uint()
             if self._lib.nvmlDeviceGetEnforcedPowerLimit(handle, ctypes.byref(plim)) == 0:
-                info.power_limit_w = round(plim.value / 1000.0, 1)
+                if info.power_limit_w is None:
+                    info.power_limit_w = round(plim.value / 1000.0, 1)
 
         if hasattr(self._lib, "nvmlDeviceGetPowerManagementDefaultLimit"):
             pdef = ctypes.c_uint()
@@ -164,7 +172,8 @@ class NvmlController:
         if hasattr(self._lib, "nvmlDeviceGetMemClkVfOffset"):
             off = ctypes.c_int()
             if self._lib.nvmlDeviceGetMemClkVfOffset(handle, ctypes.byref(off)) == 0:
-                info.mem_offset_mhz = int(off.value)
+                # NVML reports effective GDDR6 data rate (2x MHz); convert back to MHz to match set_clock_offsets
+                info.mem_offset_mhz = int(off.value) // 2
 
         return info
 
@@ -466,6 +475,7 @@ class NitroSenseBackend:
                     "memory_mhz": g.memory_mhz,
                     "power_w": g.power_w,
                     "power_limit_w": g.power_limit_w,
+                    "power_limit_writable": g.power_limit_writable,
                     "power_default_w": g.power_default_w,
                     "power_min_w": g.power_min_w,
                     "power_max_w": g.power_max_w,
@@ -491,10 +501,88 @@ class NitroSenseBackend:
         }
 
 
+BUILTIN_DEFAULT_CONFIG: dict[str, Any] = {
+    "model": "Nitro ANV15-41",
+    "profiles": {
+        "ac_default": "balanced",
+        "battery_default": "eco",
+        "auto_switch_on_power": True,
+    },
+    "features": {
+        "battery_limiter": None,
+        "usb_charging": None,
+        "backlight_timeout": None,
+        "lcd_overdrive": None,
+        "boot_animation_sound": None,
+        "win_key_lock": None,
+    },
+    "fan_curve": {
+        "enabled": False,
+        "poll_interval_sec": 2.0,
+        "hysteresis_c": 3,
+        "cpu_points": [[45, 25], [55, 35], [65, 50], [75, 70], [85, 90], [92, 100]],
+        "gpu_points": [[45, 20], [55, 35], [65, 55], [75, 75], [82, 95], [88, 100]],
+    },
+    "gpu_oc": {
+        "enabled": False,
+        "sync_with_profile": True,
+        "power_limit_w": None,
+        "pci_profiles": {
+            "10de:28a0": {"quiet": {"core_mhz": 0, "mem_mhz": 0}, "balanced": {"core_mhz": 0, "mem_mhz": 0}, "performance": {"core_mhz": 100, "mem_mhz": 200}},
+            "10de:28a1": {"quiet": {"core_mhz": 0, "mem_mhz": 0}, "balanced": {"core_mhz": 0, "mem_mhz": 0}, "performance": {"core_mhz": 100, "mem_mhz": 200}},
+            "10de:25ac": {"quiet": {"core_mhz": 0, "mem_mhz": 0}, "balanced": {"core_mhz": 0, "mem_mhz": 0}, "performance": {"core_mhz": 100, "mem_mhz": 0}},
+            "10de:25ad": {"quiet": {"core_mhz": 0, "mem_mhz": 0}, "balanced": {"core_mhz": 0, "mem_mhz": 0}, "performance": {"core_mhz": 100, "mem_mhz": 200}},
+        },
+    },
+    "game_mode": {
+        "enabled": False,
+        "detect_gamemode": True,
+        "game_profile": "performance",
+        "game_fan_mode": "auto",
+        "game_dts_mode": "",
+        "watched_processes": [
+            "gamescope",
+            "wine64-preloader",
+            "cs2",
+            "dota2",
+            "cyberpunk2077",
+            "eldenring",
+            "witcher3",
+            "gta5",
+            "rdr2",
+        ],
+    },
+}
+
+
+def _merge_defaults(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged: dict[str, Any] = json.loads(json.dumps(base))
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = _merge_defaults(merged[k], v)
+        else:
+            merged[k] = v
+    return merged
+
+
 def load_config(path: Path) -> dict[str, Any]:
+    raw: dict[str, Any] = {}
     if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
-    default_local = Path(__file__).resolve().parent.parent / "config" / "anv15-41.json"
-    if default_local.exists():
-        return json.loads(default_local.read_text(encoding="utf-8"))
-    return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            raw = {}
+    else:
+        default_local = Path(__file__).resolve().parent.parent / "config" / "anv15-41.json"
+        if default_local.exists():
+            try:
+                raw = json.loads(default_local.read_text(encoding="utf-8"))
+            except Exception:
+                raw = {}
+    cfg = _merge_defaults(BUILTIN_DEFAULT_CONFIG, raw)
+    # Restore canonical ANV15-41.ini performance preset for 10de:28a1 if a prior bug zeroed it out
+    p28a1 = cfg.get("gpu_oc", {}).get("pci_profiles", {}).get("10de:28a1", {}).get("performance")
+    if isinstance(p28a1, dict) and p28a1.get("core_mhz") == 0 and p28a1.get("mem_mhz") == 0:
+        p28a1["core_mhz"] = 100
+        p28a1["mem_mhz"] = 200
+    return cfg

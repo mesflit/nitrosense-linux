@@ -415,9 +415,9 @@ class NitroSenseDaemon:
             finally:
                 nvml.close()
 
-    def apply_gpu_oc_for_profile(self, profile_name: Optional[str]) -> tuple[bool, str]:
+    def apply_gpu_oc_for_profile(self, profile_name: Optional[str], force: bool = False) -> tuple[bool, str]:
         oc_cfg = self.config.get("gpu_oc", {})
-        if not oc_cfg.get("enabled", False):
+        if not force and not oc_cfg.get("enabled", False):
             return False, "GPU OC disabled in config"
         pci_id = detect_nvidia_pci_id()
         if not pci_id:
@@ -546,14 +546,16 @@ class NitroSenseDaemon:
                     msgs: list[str] = []
                     nvml = NvmlController()
                     try:
+                        info = nvml.get_info()
                         if req.get("reset"):
                             ok_c, m_c = nvml.set_clock_offsets(0, 0)
                             msgs.append(m_c)
-                            info = nvml.get_info()
-                            if info.power_default_w:
+                            if info.power_limit_writable and info.power_default_w:
                                 ok_p, m_p = nvml.set_power_limit(info.power_default_w)
                                 msgs.append(m_p)
                             oc_cfg["power_limit_w"] = None
+                            oc_cfg.pop("manual_core_mhz", None)
+                            oc_cfg.pop("manual_mem_mhz", None)
                             self.save_config()
                             return {"ok": ok_c, "message": " | ".join(msgs)}
 
@@ -564,21 +566,19 @@ class NitroSenseDaemon:
                             ok_c, m_c = nvml.set_clock_offsets(core, mem)
                             all_ok = all_ok and ok_c
                             msgs.append(m_c)
-                            pci_id = detect_nvidia_pci_id()
-                            if pci_id:
-                                prof_key = (self.hw.get_profile() or "performance").lower()
-                                prof_key = "quiet" if prof_key == "eco" else ("performance" if prof_key == "turbo" else prof_key)
-                                oc_cfg.setdefault("pci_profiles", {}).setdefault(pci_id, {})[prof_key] = {
-                                    "core_mhz": core,
-                                    "mem_mhz": mem,
-                                }
+                            if ok_c:
+                                oc_cfg["manual_core_mhz"] = core
+                                oc_cfg["manual_mem_mhz"] = mem
                         if req.get("power_limit_w") is not None:
-                            watts = float(req["power_limit_w"])
-                            ok_p, m_p = nvml.set_power_limit(watts)
-                            all_ok = all_ok and ok_p
-                            msgs.append(m_p)
-                            if ok_p:
-                                oc_cfg["power_limit_w"] = watts
+                            if info.power_limit_writable:
+                                watts = float(req["power_limit_w"])
+                                ok_p, m_p = nvml.set_power_limit(watts)
+                                all_ok = all_ok and ok_p
+                                msgs.append(m_p)
+                                if ok_p:
+                                    oc_cfg["power_limit_w"] = watts
+                            else:
+                                msgs.append("Güç limiti bu dizüstü GPU'da EC/Dynamic Boost tarafından yönetiliyor")
                         self.save_config()
                         return {"ok": all_ok, "message": " | ".join(msgs) or "GPU ayarları kaydedildi"}
                     finally:
@@ -634,7 +634,7 @@ class NitroSenseDaemon:
                     )
                     return {"ok": True}
                 if cmd == "gpu_oc_apply":
-                    ok, msg = self.apply_gpu_oc_for_profile(self.hw.get_profile())
+                    ok, msg = self.apply_gpu_oc_for_profile(self.hw.get_profile(), force=True)
                     return {"ok": ok, "message": msg}
                 if cmd == "gpu_oc_reset":
                     nvml = NvmlController()

@@ -615,6 +615,10 @@ class NitroSenseWindow(QMainWindow):
         self._first_load_done = False
         self._config_loaded = False
         self._force_quit = False
+        self._fan_curve_dirty = False
+        self._gpu_dirty = False
+        self._gpu_power_writable = False
+        self._eq_dirty = False
         self.tray_icon: Optional[QSystemTrayIcon] = None
         self._gui_prefs = self._load_gui_prefs()
 
@@ -1033,6 +1037,7 @@ class NitroSenseWindow(QMainWindow):
 
         self.chk_fan_curve = QCheckBox("Otomatik Fan Eğrisini Etkinleştir")
         self.chk_fan_curve.setCursor(Qt.PointingHandCursor)
+        self.chk_fan_curve.toggled.connect(self.on_fan_curve_toggled)
         fc_head.addWidget(self.chk_fan_curve)
         fc_lay.addLayout(fc_head)
 
@@ -1076,7 +1081,7 @@ class NitroSenseWindow(QMainWindow):
             gp.setValue(default_gpu[idx][1])
 
             for sp in (ct, cp, gt, gp):
-                sp.valueChanged.connect(self._update_curve_preview)
+                sp.valueChanged.connect(self._on_fan_curve_edited)
 
             fc_grid.addWidget(ct, 1, idx + 1)
             fc_grid.addWidget(cp, 2, idx + 1)
@@ -1093,6 +1098,7 @@ class NitroSenseWindow(QMainWindow):
         self.spin_curve_hyst.setRange(1, 15)
         self.spin_curve_hyst.setValue(3)
         self.spin_curve_hyst.setSuffix("°C")
+        self.spin_curve_hyst.valueChanged.connect(self._on_fan_curve_edited)
         fc_foot.addWidget(self.spin_curve_hyst)
         fc_foot.addStretch(1)
 
@@ -1174,11 +1180,12 @@ class NitroSenseWindow(QMainWindow):
 
         self.chk_gpu_oc_sync = QCheckBox("Profil değişiminde Nitro ANV15-41.ini OC tablosunu otomatik uygula")
         self.chk_gpu_oc_sync.setCursor(Qt.PointingHandCursor)
+        self.chk_gpu_oc_sync.toggled.connect(self.on_gpu_oc_sync_toggled)
         oc_lay.addWidget(self.chk_gpu_oc_sync)
 
         pwr_row = QHBoxLayout()
-        pwr_lbl = QLabel("GPU Güç Limiti (W)")
-        pwr_lbl.setFixedWidth(145)
+        self.lbl_gpu_power = QLabel("GPU Güç Limiti (W)")
+        self.lbl_gpu_power.setFixedWidth(145)
         self.sld_gpu_power = QSlider(Qt.Horizontal)
         self.sld_gpu_power.setRange(25, 75)
         self.sld_gpu_power.setValue(60)
@@ -1187,9 +1194,9 @@ class NitroSenseWindow(QMainWindow):
         self.spin_gpu_power.setRange(25, 75)
         self.spin_gpu_power.setValue(60)
         self.spin_gpu_power.setSuffix(" W")
-        self.sld_gpu_power.valueChanged.connect(self.spin_gpu_power.setValue)
-        self.spin_gpu_power.valueChanged.connect(self.sld_gpu_power.setValue)
-        pwr_row.addWidget(pwr_lbl)
+        self.sld_gpu_power.valueChanged.connect(self._on_gpu_power_slider_changed)
+        self.spin_gpu_power.valueChanged.connect(self._on_gpu_power_spin_changed)
+        pwr_row.addWidget(self.lbl_gpu_power)
         pwr_row.addWidget(self.sld_gpu_power, 1)
         pwr_row.addWidget(self.spin_gpu_power)
         oc_lay.addLayout(pwr_row)
@@ -1200,6 +1207,7 @@ class NitroSenseWindow(QMainWindow):
         self.spin_gpu_core.setRange(-200, 250)
         self.spin_gpu_core.setSingleStep(10)
         self.spin_gpu_core.setSuffix(" MHz")
+        self.spin_gpu_core.valueChanged.connect(self._mark_gpu_dirty)
         clk_row.addWidget(self.spin_gpu_core)
 
         clk_row.addSpacing(12)
@@ -1208,6 +1216,7 @@ class NitroSenseWindow(QMainWindow):
         self.spin_gpu_mem.setRange(-500, 600)
         self.spin_gpu_mem.setSingleStep(25)
         self.spin_gpu_mem.setSuffix(" MHz")
+        self.spin_gpu_mem.valueChanged.connect(self._mark_gpu_dirty)
         clk_row.addWidget(self.spin_gpu_mem)
 
         clk_row.addStretch(1)
@@ -1333,7 +1342,7 @@ class NitroSenseWindow(QMainWindow):
             sld.setTickInterval(6)
             sld.setMinimumHeight(120)
             sld.setCursor(Qt.PointingHandCursor)
-            sld.valueChanged.connect(lambda v, lbl=val_lbl: lbl.setText(f"{v:+d} dB" if v else "0 dB"))
+            sld.valueChanged.connect(lambda v, lbl=val_lbl: self._on_eq_slider_changed(v, lbl))
 
             f_txt = f"{freq // 1000}k" if freq >= 1000 else f"{freq}"
             freq_lbl = QLabel(f"{f_txt} Hz")
@@ -1682,7 +1691,7 @@ class NitroSenseWindow(QMainWindow):
 
             # Daemon live flags (fan curve, auto game mode)
             d_info = st.get("daemon") or {}
-            if "fan_curve_enabled" in d_info:
+            if "fan_curve_enabled" in d_info and not self._fan_curve_dirty:
                 self.chk_fan_curve.setChecked(bool(d_info["fan_curve_enabled"]))
             if d_info.get("game_mode_active"):
                 self.lbl_game_mode_status.setText(f"Aktif Oyun Algılandı: {d_info.get('detected_game') or 'oyun'}")
@@ -1722,29 +1731,39 @@ class NitroSenseWindow(QMainWindow):
                 cur_c = gpu.get("core_offset_mhz")
                 cur_m = gpu.get("mem_offset_mhz")
                 p_lim = gpu.get("power_limit_w")
+                p_writable = bool(gpu.get("power_limit_writable", False))
                 p_def = gpu.get("power_default_w")
                 p_min = gpu.get("power_min_w")
                 p_max = gpu.get("power_max_w")
+                self._gpu_power_writable = p_writable
+                pwr_note = (
+                    f"{p_lim if p_lim is not None else '--'} W (Aralık {p_min or '--'}-{p_max or '--'} W)"
+                    if p_writable
+                    else f"{p_lim if p_lim is not None else '--'} W (EC / Dynamic Boost {p_max or '--'} W yönetiyor; manuel yazma VBIOS kilitli)"
+                )
                 oc_txt = (
-                    f"PCI: {pci_id} | Güç Limiti: {p_lim if p_lim is not None else '--'} W "
-                    f"(Varsayılan {p_def if p_def is not None else '--'} W, Aralık {p_min or '--'}-{p_max or '--'} W) | "
+                    f"PCI: {pci_id} | Güç Limiti: {pwr_note} | "
                     f"Offset: Çekirdek {cur_c if cur_c is not None else '--'} MHz, Bellek {cur_m if cur_m is not None else '--'} MHz"
                 )
                 if "performance" in oc_table:
                     p_oc = oc_table["performance"]
                     oc_txt += f" | INI: +{p_oc['core_mhz']} / +{p_oc['mem_mhz']} MHz"
                 self.oc_info_lbl.setText(oc_txt)
+                self.sld_gpu_power.setEnabled(p_writable)
+                self.spin_gpu_power.setEnabled(p_writable)
                 if p_min is not None and p_max is not None:
                     lo, hi = max(5, int(round(p_min))), max(10, int(round(p_max)))
                     if self.spin_gpu_power.minimum() != lo or self.spin_gpu_power.maximum() != hi:
                         self.spin_gpu_power.setRange(lo, hi)
                         self.sld_gpu_power.setRange(lo, hi)
-                if not self.spin_gpu_power.hasFocus() and p_lim is not None:
-                    self.spin_gpu_power.setValue(int(round(p_lim)))
-                if not self.spin_gpu_core.hasFocus() and cur_c is not None:
-                    self.spin_gpu_core.setValue(int(cur_c))
-                if not self.spin_gpu_mem.hasFocus() and cur_m is not None:
-                    self.spin_gpu_mem.setValue(int(cur_m))
+                if not self._gpu_dirty:
+                    if p_lim is not None:
+                        self.spin_gpu_power.setValue(int(round(p_lim)))
+                        self.sld_gpu_power.setValue(int(round(p_lim)))
+                    if cur_c is not None:
+                        self.spin_gpu_core.setValue(int(cur_c))
+                    if cur_m is not None:
+                        self.spin_gpu_mem.setValue(int(cur_m))
             else:
                 self.home_gpu_lbl.setText("Ayrık NVIDIA GPU uyku modunda veya algılanmadı.")
                 self.oc_info_lbl.setText("NVIDIA GPU aktif değil.")
@@ -1795,7 +1814,7 @@ class NitroSenseWindow(QMainWindow):
             self.chk_dts_dialog.setChecked(bool(dts.get("dialog", False)))
             self.chk_dts_eq.setChecked(bool(dts.get("eq_enabled", False)))
             eq_bands = dts.get("eq_bands") or [0.0] * len(self.eq_sliders)
-            if not any(s.isSliderDown() for s in self.eq_sliders):
+            if not self._eq_dirty:
                 for sld, val in zip(self.eq_sliders, eq_bands):
                     sld.setValue(int(round(float(val))))
             for k, b in self.dts_mode_buttons.items():
@@ -1838,6 +1857,16 @@ class NitroSenseWindow(QMainWindow):
         gpu_pts = [[ts.value(), ps.value()] for ts, ps in self.curve_gpu_spins]
         self.fan_curve_canvas.set_curves(cpu_pts, gpu_pts)
 
+    def _on_fan_curve_edited(self) -> None:
+        self._update_curve_preview()
+        if not self._syncing_ui:
+            self._fan_curve_dirty = True
+
+    def on_fan_curve_toggled(self, _checked: bool) -> None:
+        if self._syncing_ui:
+            return
+        self.on_save_fan_curve()
+
     def on_save_fan_curve(self) -> None:
         cpu_pts = [[ts.value(), ps.value()] for ts, ps in self.curve_cpu_spins]
         gpu_pts = [[ts.value(), ps.value()] for ts, ps in self.curve_gpu_spins]
@@ -1850,7 +1879,8 @@ class NitroSenseWindow(QMainWindow):
         }
         resp = ipc_call(payload)
         if resp and resp.get("ok"):
-            st_txt = "etkinleştirildi" if payload["enabled"] else "kaydedildi (devre dışı)"
+            self._fan_curve_dirty = False
+            st_txt = "etkinleştirildi" if payload["enabled"] else "devre dışı bırakıldı (fanlar Oto)"
             self.show_banner(f"Sıcaklığa göre fan eğrisi {st_txt}.", error=False)
             self.refresh_state()
         else:
@@ -1883,6 +1913,38 @@ class NitroSenseWindow(QMainWindow):
         self._gui_prefs["close_to_tray"] = bool(checked)
         self._save_gui_prefs()
 
+    def _on_eq_slider_changed(self, value: int, lbl: QLabel) -> None:
+        lbl.setText(f"{value:+d} dB" if value else "0 dB")
+        if not self._syncing_ui:
+            self._eq_dirty = True
+
+    def _on_gpu_power_slider_changed(self, value: int) -> None:
+        if self.spin_gpu_power.value() != value:
+            self.spin_gpu_power.setValue(value)
+        if not self._syncing_ui:
+            self._gpu_dirty = True
+
+    def _on_gpu_power_spin_changed(self, value: int) -> None:
+        if self.sld_gpu_power.value() != value:
+            self.sld_gpu_power.setValue(value)
+        if not self._syncing_ui:
+            self._gpu_dirty = True
+
+    def _mark_gpu_dirty(self) -> None:
+        if not self._syncing_ui:
+            self._gpu_dirty = True
+
+    def on_gpu_oc_sync_toggled(self, checked: bool) -> None:
+        if self._syncing_ui:
+            return
+        resp = ipc_call({"cmd": "set_gpu_control", "enabled": bool(checked), "sync_with_profile": bool(checked)})
+        if resp and resp.get("ok"):
+            txt = "etkinleştirildi" if checked else "kapatıldı"
+            self.show_banner(f"Profil değişiminde otomatik GPU OC {txt}.", error=False)
+        else:
+            err = resp.get("error") if resp else "nitrosensed servisine ulaşılamadı"
+            self.show_banner(f"GPU OC ayarı kaydedilemedi: {err}", error=True)
+
     def _current_eq_bands(self) -> list[float]:
         return [float(s.value()) for s in self.eq_sliders]
 
@@ -1896,6 +1958,8 @@ class NitroSenseWindow(QMainWindow):
             eq_enabled=True,
             eq_bands=self._current_eq_bands(),
         )
+        if ok:
+            self._eq_dirty = False
         self.show_banner(msg, error=not ok)
         self.refresh_state()
 
@@ -1906,6 +1970,7 @@ class NitroSenseWindow(QMainWindow):
                 sld.setValue(0)
         finally:
             self._syncing_ui = False
+        self._eq_dirty = False
         cur = get_dts_status().get("mode", "off")
         if cur != "off":
             ok, msg = set_dts_mode(
@@ -1918,23 +1983,33 @@ class NitroSenseWindow(QMainWindow):
             self.show_banner(msg, error=not ok)
             self.refresh_state()
         else:
+            set_dts_mode(
+                "off",
+                bass_boost=self.chk_dts_bass.isChecked(),
+                dialog=self.chk_dts_dialog.isChecked(),
+                eq_enabled=self.chk_dts_eq.isChecked(),
+                eq_bands=[0.0] * len(self.eq_sliders),
+            )
             self.show_banner("10-bant ekolayzır 0 dB olarak sıfırlandı.", error=False)
 
     def on_gpu_control_apply(self) -> None:
-        payload = {
+        payload: dict[str, Any] = {
             "cmd": "set_gpu_control",
             "enabled": self.chk_gpu_oc_sync.isChecked(),
             "sync_with_profile": self.chk_gpu_oc_sync.isChecked(),
-            "power_limit_w": float(self.spin_gpu_power.value()),
             "core_mhz": self.spin_gpu_core.value(),
             "mem_mhz": self.spin_gpu_mem.value(),
         }
+        if self._gpu_power_writable:
+            payload["power_limit_w"] = float(self.spin_gpu_power.value())
         resp = ipc_call(payload)
         if resp is not None:
+            if resp.get("ok"):
+                self._gpu_dirty = False
             self.show_banner(resp.get("message") or resp.get("error", "Tamamlandı"), error=not resp.get("ok"))
             self.refresh_state()
             return
-        self.show_banner("GPU güç limiti ve saat offseti için nitrosensed servisi çalışıyor olmalıdır.", error=True)
+        self.show_banner("GPU saat offseti ve güç limiti için nitrosensed servisi çalışıyor olmalıdır.", error=True)
 
     @staticmethod
     def _sync_checkbox(chk: QCheckBox, val: Optional[str]) -> None:
@@ -1967,8 +2042,6 @@ class NitroSenseWindow(QMainWindow):
         if self._syncing_ui:
             return
         cur = get_dts_status().get("mode", "off")
-        if cur == "off":
-            return
         ok, msg = set_dts_mode(
             cur,
             bass_boost=self.chk_dts_bass.isChecked(),
@@ -1976,7 +2049,8 @@ class NitroSenseWindow(QMainWindow):
             eq_enabled=self.chk_dts_eq.isChecked(),
             eq_bands=self._current_eq_bands(),
         )
-        self.show_banner(msg, error=not ok)
+        if cur != "off":
+            self.show_banner(msg, error=not ok)
         self.refresh_state()
 
     def on_select_profile(self, key: str) -> None:
@@ -1989,6 +2063,7 @@ class NitroSenseWindow(QMainWindow):
     def on_fan_mode(self, mode: str) -> None:
         if self._syncing_ui:
             return
+        self._fan_curve_dirty = False
         if mode == "auto":
             if self._exec_write({"cmd": "set_fan", "mode": "auto"}, self.hw.set_fan_auto):
                 self.show_banner("Fanlar Otomatik moda alındı.", error=False)
@@ -2056,6 +2131,8 @@ class NitroSenseWindow(QMainWindow):
     def on_gpu_oc_apply(self) -> None:
         resp = ipc_call({"cmd": "gpu_oc_apply"})
         if resp is not None:
+            if resp.get("ok"):
+                self._gpu_dirty = False
             self.show_banner(resp.get("message") or resp.get("error", "Tamamlandı"), error=not resp.get("ok"))
             self.refresh_state()
             return
@@ -2067,6 +2144,8 @@ class NitroSenseWindow(QMainWindow):
         nvml = NvmlController()
         try:
             ok, msg = nvml.set_clock_offsets(int(entry["core_mhz"]), int(entry["mem_mhz"]))
+            if ok:
+                self._gpu_dirty = False
             self.show_banner(msg, error=not ok)
         finally:
             nvml.close()
@@ -2075,12 +2154,16 @@ class NitroSenseWindow(QMainWindow):
     def on_gpu_oc_reset(self) -> None:
         resp = ipc_call({"cmd": "set_gpu_control", "reset": True})
         if resp is not None:
+            if resp.get("ok"):
+                self._gpu_dirty = False
             self.show_banner(resp.get("message") or resp.get("error", "Tamamlandı"), error=not resp.get("ok"))
             self.refresh_state()
             return
         nvml = NvmlController()
         try:
             ok, msg = nvml.set_clock_offsets(0, 0)
+            if ok:
+                self._gpu_dirty = False
             self.show_banner(msg, error=not ok)
         finally:
             nvml.close()
