@@ -61,6 +61,10 @@ class GpuInfo:
     graphics_mhz: Optional[int] = None
     memory_mhz: Optional[int] = None
     power_w: Optional[float] = None
+    power_limit_w: Optional[float] = None
+    power_default_w: Optional[float] = None
+    power_min_w: Optional[float] = None
+    power_max_w: Optional[float] = None
     core_offset_mhz: Optional[int] = None
     mem_offset_mhz: Optional[int] = None
 
@@ -136,6 +140,22 @@ class NvmlController:
         if self._lib.nvmlDeviceGetPowerUsage(handle, ctypes.byref(pwr)) == 0:
             info.power_w = round(pwr.value / 1000.0, 1)
 
+        if hasattr(self._lib, "nvmlDeviceGetEnforcedPowerLimit"):
+            plim = ctypes.c_uint()
+            if self._lib.nvmlDeviceGetEnforcedPowerLimit(handle, ctypes.byref(plim)) == 0:
+                info.power_limit_w = round(plim.value / 1000.0, 1)
+
+        if hasattr(self._lib, "nvmlDeviceGetPowerManagementDefaultLimit"):
+            pdef = ctypes.c_uint()
+            if self._lib.nvmlDeviceGetPowerManagementDefaultLimit(handle, ctypes.byref(pdef)) == 0:
+                info.power_default_w = round(pdef.value / 1000.0, 1)
+
+        if hasattr(self._lib, "nvmlDeviceGetPowerManagementLimitConstraints"):
+            pmin, pmax = ctypes.c_uint(), ctypes.c_uint()
+            if self._lib.nvmlDeviceGetPowerManagementLimitConstraints(handle, ctypes.byref(pmin), ctypes.byref(pmax)) == 0:
+                info.power_min_w = round(pmin.value / 1000.0, 1)
+                info.power_max_w = round(pmax.value / 1000.0, 1)
+
         if hasattr(self._lib, "nvmlDeviceGetGpcClkVfOffset"):
             off = ctypes.c_int()
             if self._lib.nvmlDeviceGetGpcClkVfOffset(handle, ctypes.byref(off)) == 0:
@@ -174,6 +194,26 @@ class NvmlController:
         if errors:
             return False, "; ".join(errors)
         return True, f"Applied core={core_mhz:+d} MHz, mem={mem_mhz:+d} MHz"
+
+    def set_power_limit(self, watts: float, index: int = 0) -> tuple[bool, str]:
+        if not self.available():
+            return False, "NVML library (libnvidia-ml.so.1) not available"
+        handle = self._get_handle(index)
+        if not handle:
+            return False, "NVIDIA GPU handle unavailable (GPU may be runtime-suspended)"
+        if not hasattr(self._lib, "nvmlDeviceSetPowerManagementLimit"):
+            return False, "nvmlDeviceSetPowerManagementLimit unsupported by driver"
+
+        target_mw = int(round(watts * 1000.0))
+        if hasattr(self._lib, "nvmlDeviceGetPowerManagementLimitConstraints"):
+            pmin, pmax = ctypes.c_uint(), ctypes.c_uint()
+            if self._lib.nvmlDeviceGetPowerManagementLimitConstraints(handle, ctypes.byref(pmin), ctypes.byref(pmax)) == 0:
+                target_mw = max(int(pmin.value), min(int(pmax.value), target_mw))
+
+        rc = self._lib.nvmlDeviceSetPowerManagementLimit(handle, ctypes.c_uint(target_mw))
+        if rc != 0:
+            return False, f"PowerManagementLimit({target_mw / 1000.0:.1f}W) rc={rc}"
+        return True, f"GPU power limit set to {target_mw / 1000.0:.1f} W"
 
     @staticmethod
     def _fallback_nvidia_smi(info: GpuInfo) -> GpuInfo:
@@ -425,6 +465,10 @@ class NitroSenseBackend:
                     "graphics_mhz": g.graphics_mhz,
                     "memory_mhz": g.memory_mhz,
                     "power_w": g.power_w,
+                    "power_limit_w": g.power_limit_w,
+                    "power_default_w": g.power_default_w,
+                    "power_min_w": g.power_min_w,
+                    "power_max_w": g.power_max_w,
                     "core_offset_mhz": g.core_offset_mhz,
                     "mem_offset_mhz": g.mem_offset_mhz,
                 }

@@ -157,15 +157,18 @@ def main() -> int:
     oc_p = sub.add_parser("gpu-oc", help="Manage Nitro ANV15-41.ini NVIDIA GPU OC offsets")
     oc_p.add_argument("action", choices=["status", "apply", "reset"])
 
-    au_p = sub.add_parser("audio", help="Control XPERI DTS:X Ultra PipeWire speaker DSP")
+    au_p = sub.add_parser("audio", help="Control XPERI DTS:X Ultra PipeWire DSP & 10-band EQ")
     au_p.add_argument(
         "mode",
         nargs="?",
         default="status",
-        choices=["status", "off", "music", "movie", "voice", "strategy", "rpg", "shooter", "custom"],
+        choices=["status", "off", "music", "movie", "voice", "strategy", "rpg", "shooter", "custom", "headphone"],
     )
     au_p.add_argument("--bass", choices=["on", "off"], default=None, help="Override TBHDX bass enhancement")
     au_p.add_argument("--dialog", choices=["on", "off"], default=None, help="Override Dialog Enhancement")
+    au_p.add_argument("--eq", choices=["on", "off"], default=None, help="Enable or disable 10-band Eagle-GEQ")
+    au_p.add_argument("--bands", default=None, help="10 comma-separated dB gains (-12..12) for 32..16000 Hz")
+    au_p.add_argument("--eq-reset", action="store_true", help="Reset all 10 EQ bands to 0 dB")
 
     args = parser.parse_args()
     hw = NitroSenseBackend()
@@ -289,20 +292,36 @@ def main() -> int:
         return 0
 
     if args.cmd == "audio":
-        if args.mode == "status":
+        if args.mode == "status" and args.eq is None and args.bands is None and not args.eq_reset:
             st = get_dts_status()
             if args.json:
                 print(json.dumps(st, indent=2, ensure_ascii=False))
             else:
                 print(f"DTS:X Ultra (Acer 1025:1758) : {st['mode']} (service={'running' if st['service_running'] else 'stopped'})")
-                print(f"Target Speaker Sink         : {st['target_sink'] or 'auto'}")
+                print(f"Target Audio Sink           : {st['target_sink'] or 'auto'}")
                 print(f"TBHDX Bass Boost            : {'ON' if st['bass_boost'] else 'OFF'}")
                 print(f"Dialog Enhancement          : {'ON' if st['dialog'] else 'OFF'}")
+                eq_str = ", ".join(f"{f}Hz:{g:+.0f}dB" for f, g in zip(st["eq_freqs"], st["eq_bands"]))
+                print(f"10-Band Eagle-GEQ           : {'ON' if st['eq_enabled'] else 'OFF'} [{eq_str}]")
                 print(f"Available Modes             : off, {', '.join(st['available_modes'])}")
             return 0
         bass = None if args.bass is None else (args.bass == "on")
         dialog = None if args.dialog is None else (args.dialog == "on")
-        ok, msg = set_dts_mode(args.mode, bass_boost=bass, dialog=dialog)
+        eq_en = None if args.eq is None else (args.eq == "on")
+        eq_bands = None
+        if args.eq_reset:
+            eq_bands = [0.0] * 10
+        elif args.bands is not None:
+            parts = [p.strip() for p in args.bands.split(",")]
+            if len(parts) != 10:
+                print("Error: --bands requires exactly 10 comma-separated dB values", file=sys.stderr)
+                return 2
+            eq_bands = [float(p) for p in parts]
+        target_mode = args.mode
+        if target_mode == "status":
+            cur = get_dts_status()
+            target_mode = cur["mode"] if cur["mode"] != "off" else "custom"
+        ok, msg = set_dts_mode(target_mode, bass_boost=bass, dialog=dialog, eq_enabled=eq_en, eq_bands=eq_bands)
         print(msg)
         return 0 if ok else 1
 

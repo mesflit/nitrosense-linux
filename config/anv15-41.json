@@ -38,6 +38,7 @@
   "gpu_oc": {
     "enabled": false,
     "sync_with_profile": true,
+    "power_limit_w": null,
     "pci_profiles": {
       "10de:28a0": {
         "quiet":       { "core_mhz": 0,   "mem_mhz": 0 },
@@ -60,5 +61,23 @@
         "performance": { "core_mhz": 100, "mem_mhz": 200 }
       }
     }
+  },
+  "game_mode": {
+    "enabled": false,
+    "detect_gamemode": true,
+    "game_profile": "performance",
+    "game_fan_mode": "auto",
+    "game_dts_mode": "",
+    "watched_processes": [
+      "gamescope",
+      "wine64-preloader",
+      "cs2",
+      "dota2",
+      "cyberpunk2077",
+      "eldenring",
+      "witcher3",
+      "gta5",
+      "rdr2"
+    ]
   }
 }

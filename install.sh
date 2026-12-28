@@ -60,6 +60,10 @@ WRAP
 chmod 755 /usr/local/bin/nitrosense-gui
 
 install -Dm644 "$ROOT/desktop/nitrosense.desktop" /usr/share/applications/nitrosense.desktop
+install -Dm644 "$ROOT/desktop/nitrosense.svg" /usr/share/icons/hicolor/scalable/apps/nitrosense.svg
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
+fi
 
 if [[ ! -f /etc/nitrosense/config.json ]]; then
   install -Dm644 "$ROOT/config/anv15-41.json" /etc/nitrosense/config.json

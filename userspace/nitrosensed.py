@@ -20,6 +20,7 @@ import logging
 import os
 import pwd
 import select
+import shutil
 import signal
 import socket
 import struct
@@ -40,6 +41,7 @@ from nitrosense_backend import (
 DEFAULT_CONFIG = Path("/etc/nitrosense/config.json")
 DEFAULT_SOCKET = Path("/run/nitrosensed.sock")
 GUI_BIN = "/usr/local/bin/nitrosense-gui"
+CTL_BIN = "/usr/local/bin/nitrosensectl"
 
 # Linux evdev input_event (64-bit: timeval sec, usec, u16 type, u16 code, s32 value)
 INPUT_EVENT_FMT = "llHHi"
@@ -164,6 +166,34 @@ def launch_nitrosense_gui() -> None:
         log.warning("Failed to launch nitrosense-gui for user '%s': %s", pw.pw_name, exc)
 
 
+def _run_in_user_session(cmd: list[str], timeout: float = 5.0) -> Optional[str]:
+    """Run a quick command inside the active graphical user session (e.g. PipeWire DTS control)."""
+    sess = _find_graphical_user_env()
+    if not sess:
+        return None
+    pw, env = sess
+    try:
+        user_groups = os.getgrouplist(pw.pw_name, pw.pw_gid)
+    except Exception:
+        user_groups = [pw.pw_gid]
+    try:
+        res = subprocess.run(
+            cmd,
+            env=env,
+            user=pw.pw_uid,
+            group=pw.pw_gid,
+            extra_groups=user_groups,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return res.stdout.strip()
+    except Exception as exc:
+        log.warning("User-session command %s failed: %s", cmd, exc)
+        return None
+
+
 def _open_nitro_input_fds() -> list[tuple[int, str]]:
     fds: list[tuple[int, str]] = []
     for ev_path in sorted(glob.glob("/dev/input/event*")):
@@ -212,6 +242,158 @@ class NitroSenseDaemon:
         self._last_curve_cpu_temp: float = 0.0
         self._last_curve_gpu_temp: float = 0.0
         self._last_curve_speeds: tuple[int, int] = (-1, -1)
+        self._game_mode_active: bool = False
+        self._detected_game: Optional[str] = None
+        self._game_absent_ticks: int = 0
+        self._pre_game_profile: Optional[str] = None
+        self._pre_game_fan: Optional[str] = None
+        self._pre_game_dts: Optional[str] = None
+
+    def save_config(self) -> None:
+        try:
+            self.config_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.config_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self.config, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, self.config_path)
+        except Exception as exc:
+            log.warning("Could not persist config to %s: %s", self.config_path, exc)
+
+    def _detect_running_game(self) -> Optional[str]:
+        gm = self.config.get("game_mode", {})
+        if not gm.get("enabled", False):
+            return None
+
+        if gm.get("detect_gamemode", True) and shutil.which("gamemoded"):
+            out = _run_in_user_session(["gamemoded", "-s"], timeout=2.0)
+            if out and "is active" in out.lower():
+                return "gamemoded"
+
+        watched = [
+            str(w).strip().lower()
+            for w in gm.get("watched_processes", [])
+            if str(w).strip()
+        ]
+        if not watched:
+            return None
+
+        try:
+            for entry in os.scandir("/proc"):
+                if not entry.name.isdigit():
+                    continue
+                comm_path = os.path.join(entry.path, "comm")
+                try:
+                    with open(comm_path, "r", encoding="utf-8", errors="ignore") as f:
+                        comm = f.read().strip().lower()
+                except OSError:
+                    continue
+                for target in watched:
+                    if target in comm:
+                        return comm
+                if any(t in ("steam_app_", "gamescope", "wine64-preloader", "proton") for t in watched):
+                    cmd_path = os.path.join(entry.path, "cmdline")
+                    try:
+                        with open(cmd_path, "rb") as f:
+                            cmdline = f.read(512).replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
+                    except OSError:
+                        continue
+                    for target in watched:
+                        if target in cmdline:
+                            return target
+        except OSError:
+            pass
+        return None
+
+    def _set_user_dts_mode(self, mode: str) -> None:
+        ctl = [CTL_BIN] if os.path.exists(CTL_BIN) else [
+            sys.executable,
+            str(Path(__file__).resolve().parent / "nitrosensectl.py"),
+        ]
+        _run_in_user_session(ctl + ["audio", mode], timeout=5.0)
+
+    def _get_user_dts_mode(self) -> Optional[str]:
+        ctl = [CTL_BIN] if os.path.exists(CTL_BIN) else [
+            sys.executable,
+            str(Path(__file__).resolve().parent / "nitrosensectl.py"),
+        ]
+        out = _run_in_user_session(ctl + ["--json", "audio", "status"], timeout=3.0)
+        if not out:
+            return None
+        try:
+            return str(json.loads(out).get("mode", "off"))
+        except Exception:
+            return None
+
+    def _restore_pre_game_state(self) -> None:
+        if not self._game_mode_active:
+            return
+        log.info("Auto Game Mode deactivated -> restoring pre-game state")
+        self._game_mode_active = False
+        self._detected_game = None
+        if self._pre_game_profile:
+            try:
+                self.hw.set_profile(self._pre_game_profile)
+                self._last_profile = self.hw.get_profile()
+            except Exception as exc:
+                log.warning("Could not restore pre-game profile: %s", exc)
+        if self._pre_game_fan == "auto":
+            try:
+                self.hw.set_fan_auto()
+            except Exception:
+                pass
+        if self._pre_game_dts:
+            self._set_user_dts_mode(self._pre_game_dts)
+        self._pre_game_profile = None
+        self._pre_game_fan = None
+        self._pre_game_dts = None
+
+    def _tick_game_mode(self) -> None:
+        gm = self.config.get("game_mode", {})
+        if not gm.get("enabled", False):
+            if self._game_mode_active:
+                self._restore_pre_game_state()
+            return
+
+        detected = self._detect_running_game()
+        if detected:
+            self._game_absent_ticks = 0
+            self._detected_game = detected
+            if not self._game_mode_active:
+                self._pre_game_profile = self.hw.get_profile()
+                self._pre_game_fan = self.hw.get_fan_state().get("mode")
+                target_dts = str(gm.get("game_dts_mode") or "").strip()
+                if target_dts:
+                    self._pre_game_dts = self._get_user_dts_mode()
+                self._game_mode_active = True
+
+                target_prof = str(gm.get("game_profile") or "performance")
+                try:
+                    self.hw.set_profile(target_prof)
+                    self._last_profile = self.hw.get_profile()
+                    if self.config.get("gpu_oc", {}).get("sync_with_profile", True):
+                        self.apply_gpu_oc_for_profile(self._last_profile)
+                except Exception as exc:
+                    log.warning("Auto Game Mode profile '%s' failed: %s", target_prof, exc)
+
+                if gm.get("game_fan_mode") == "max":
+                    try:
+                        self.hw.set_fan_max()
+                    except Exception:
+                        pass
+
+                if target_dts:
+                    self._set_user_dts_mode(target_dts)
+
+                log.info(
+                    "Auto Game Mode active (%s) -> profile=%s fan=%s dts=%s",
+                    detected,
+                    target_prof,
+                    gm.get("game_fan_mode", "auto"),
+                    target_dts or "unchanged",
+                )
+        elif self._game_mode_active:
+            self._game_absent_ticks += 1
+            if self._game_absent_ticks >= 2:
+                self._restore_pre_game_state()
 
     def apply_initial_features(self) -> None:
         feats = self.config.get("features", {})
@@ -223,6 +405,15 @@ class NitroSenseDaemon:
                 log.info("Applied feature %s=%s", key, val)
             except Exception as exc:
                 log.warning("Could not apply feature %s=%s: %s", key, val, exc)
+
+        pwr_lim = self.config.get("gpu_oc", {}).get("power_limit_w")
+        if pwr_lim is not None:
+            nvml = NvmlController()
+            try:
+                ok, msg = nvml.set_power_limit(float(pwr_lim))
+                log.info("Startup GPU power limit (%sW): ok=%s %s", pwr_lim, ok, msg)
+            finally:
+                nvml.close()
 
     def apply_gpu_oc_for_profile(self, profile_name: Optional[str]) -> tuple[bool, str]:
         oc_cfg = self.config.get("gpu_oc", {})
@@ -309,8 +500,107 @@ class NitroSenseDaemon:
                     data["daemon"] = {
                         "fan_curve_enabled": self.config.get("fan_curve", {}).get("enabled", False),
                         "gpu_oc_enabled": self.config.get("gpu_oc", {}).get("enabled", False),
+                        "game_mode_enabled": self.config.get("game_mode", {}).get("enabled", False),
+                        "game_mode_active": self._game_mode_active,
+                        "detected_game": self._detected_game,
                     }
                     return {"ok": True, "data": data}
+                if cmd == "get_config":
+                    return {
+                        "ok": True,
+                        "config": self.config,
+                        "game_mode_active": self._game_mode_active,
+                        "detected_game": self._detected_game,
+                    }
+                if cmd == "set_fan_curve":
+                    fc = self.config.setdefault("fan_curve", {})
+                    enabled = bool(req.get("enabled", False))
+                    fc["enabled"] = enabled
+                    if "hysteresis_c" in req:
+                        fc["hysteresis_c"] = max(1, min(15, int(req["hysteresis_c"])))
+                    if "cpu_points" in req and isinstance(req["cpu_points"], list):
+                        fc["cpu_points"] = sorted(
+                            [[max(30, min(100, int(p[0]))), max(0, min(100, int(p[1])))] for p in req["cpu_points"]],
+                            key=lambda x: x[0],
+                        )
+                    if "gpu_points" in req and isinstance(req["gpu_points"], list):
+                        fc["gpu_points"] = sorted(
+                            [[max(30, min(100, int(p[0]))), max(0, min(100, int(p[1])))] for p in req["gpu_points"]],
+                            key=lambda x: x[0],
+                        )
+                    self._last_curve_cpu_temp = 0.0
+                    self._last_curve_gpu_temp = 0.0
+                    self._last_curve_speeds = (-1, -1)
+                    if enabled:
+                        self._tick_fan_curve()
+                    else:
+                        self.hw.set_fan_auto()
+                    self.save_config()
+                    return {"ok": True, "fan_curve": fc}
+                if cmd == "set_gpu_control":
+                    oc_cfg = self.config.setdefault("gpu_oc", {})
+                    if "enabled" in req:
+                        oc_cfg["enabled"] = bool(req["enabled"])
+                    if "sync_with_profile" in req:
+                        oc_cfg["sync_with_profile"] = bool(req["sync_with_profile"])
+                    msgs: list[str] = []
+                    nvml = NvmlController()
+                    try:
+                        if req.get("reset"):
+                            ok_c, m_c = nvml.set_clock_offsets(0, 0)
+                            msgs.append(m_c)
+                            info = nvml.get_info()
+                            if info.power_default_w:
+                                ok_p, m_p = nvml.set_power_limit(info.power_default_w)
+                                msgs.append(m_p)
+                            oc_cfg["power_limit_w"] = None
+                            self.save_config()
+                            return {"ok": ok_c, "message": " | ".join(msgs)}
+
+                        all_ok = True
+                        if "core_mhz" in req or "mem_mhz" in req:
+                            core = max(-200, min(250, int(req.get("core_mhz", 0))))
+                            mem = max(-500, min(600, int(req.get("mem_mhz", 0))))
+                            ok_c, m_c = nvml.set_clock_offsets(core, mem)
+                            all_ok = all_ok and ok_c
+                            msgs.append(m_c)
+                            pci_id = detect_nvidia_pci_id()
+                            if pci_id:
+                                prof_key = (self.hw.get_profile() or "performance").lower()
+                                prof_key = "quiet" if prof_key == "eco" else ("performance" if prof_key == "turbo" else prof_key)
+                                oc_cfg.setdefault("pci_profiles", {}).setdefault(pci_id, {})[prof_key] = {
+                                    "core_mhz": core,
+                                    "mem_mhz": mem,
+                                }
+                        if req.get("power_limit_w") is not None:
+                            watts = float(req["power_limit_w"])
+                            ok_p, m_p = nvml.set_power_limit(watts)
+                            all_ok = all_ok and ok_p
+                            msgs.append(m_p)
+                            if ok_p:
+                                oc_cfg["power_limit_w"] = watts
+                        self.save_config()
+                        return {"ok": all_ok, "message": " | ".join(msgs) or "GPU ayarları kaydedildi"}
+                    finally:
+                        nvml.close()
+                if cmd == "set_game_mode":
+                    gm = self.config.setdefault("game_mode", {})
+                    if "enabled" in req:
+                        gm["enabled"] = bool(req["enabled"])
+                    if "detect_gamemode" in req:
+                        gm["detect_gamemode"] = bool(req["detect_gamemode"])
+                    if "game_profile" in req:
+                        gm["game_profile"] = str(req["game_profile"])
+                    if "game_fan_mode" in req:
+                        gm["game_fan_mode"] = str(req["game_fan_mode"])
+                    if "game_dts_mode" in req:
+                        gm["game_dts_mode"] = str(req["game_dts_mode"])
+                    if "watched_processes" in req and isinstance(req["watched_processes"], list):
+                        gm["watched_processes"] = [str(x).strip() for x in req["watched_processes"] if str(x).strip()]
+                    if not gm.get("enabled", False) and self._game_mode_active:
+                        self._restore_pre_game_state()
+                    self.save_config()
+                    return {"ok": True, "game_mode": gm}
                 if cmd == "set_profile":
                     self.hw.set_profile(req["profile"])
                     self._last_profile = self.hw.get_profile()
@@ -322,12 +612,15 @@ class NitroSenseDaemon:
                     if mode == "auto":
                         self.config.setdefault("fan_curve", {})["enabled"] = False
                         self.hw.set_fan_auto()
+                        self.save_config()
                     elif mode == "max":
                         self.config.setdefault("fan_curve", {})["enabled"] = False
                         self.hw.set_fan_max()
+                        self.save_config()
                     elif mode == "custom":
                         self.config.setdefault("fan_curve", {})["enabled"] = False
                         self.hw.set_fan_custom(int(req["cpu"]), int(req["gpu"]))
+                        self.save_config()
                     else:
                         return {"ok": False, "error": f"Unknown fan mode: {mode}"}
                     return {"ok": True}
@@ -449,6 +742,7 @@ class NitroSenseDaemon:
         while not self.stop_event.is_set():
             with self.lock:
                 self._tick_power_and_profile()
+                self._tick_game_mode()
                 self._tick_fan_curve()
             self.stop_event.wait(poll)
 

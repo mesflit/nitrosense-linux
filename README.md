@@ -22,21 +22,21 @@
 - **CachyOS Clang/LLVM + DKMS:** Kernel `.config` dosyasında `CONFIG_CC_IS_CLANG=y` algılayıp otomatik `LLVM=1` ile derler.
 
 ### 2. Kullanıcı Alanı Daemon, CLI, DTS:X Ses ve Masaüstü Arayüzü (`userspace/` & `audio/`)
-- **`nitrosense-gui` (PySide6 / Qt6):** NitroSense 5.2.84'ün `app.asar` paketindeki tasarım dili ve Türkçe etiketlerinden (`tr.json`) uyarlanmış yerel Linux uygulaması. 5 tam işlevli sekme (Ana Sayfa / Çalışma Modu + canlı göstergeler, Fan Kontrolü, 60 saniyelik canlı İzleme grafikleri + GPU OC, **Ses (DTS:X Ultra)**, Sistem ve Pil + EC klavye arka ışığı), Koyu/Açık tema desteği ve klavye kısayolları (`Ctrl+T`, `Ctrl+R`, `Ctrl+Q`). Uygulama menüsünde **NitroSense Linux** olarak görünür.
-- **XPERI DTS:X Ultra PipeWire DSP (`audio/dts_profiles_10251758.json` & `nitrosense_dts.py`):** `XPERI DTS 1.14.18.0` paketinin `Acer10251758` klasöründen (`Realtek ALC245`, `1025:1758`) çıkarılan 7 adet 44.1/48 kHz Q30 biquad hoparlör kalibrasyon profili (`music`, `movie`, `voice`, `strategy`, `rpg`, `shooter`, `custom`) + TBHDX bas ve Diyalog Netliği desteği; harici LADSPA/LV2 eklentisi gerektirmeden doğrudan PipeWire yerleşik `bq_raw` motoruyla çalışır.
-- **`nitrosensectl`:** Canlı durum panosu (`status`, `watch`), profil değiştirme, fan kontrolü, pil/USB/özellik ayarları, klavye aydınlatma ve `Nitro ANV15-41.ini` RTX 4050 OC profilleri (`Quiet: 0/0`, `Balanced: 0/0`, `Performance: +100/+200 MHz`).
-- **`nitrosensed` (`systemd` servisi):** Başlangıçta ayarları geri yükler, AC/Pil geçişinde otomatik profil değiştirir, fiziksel **Nitro tuşuna (`E0 75` / `KEY_PROG1`)** basıldığında `nitrosense-gui` penceresini doğrudan açar veya öne getirir (tek örnek / single-instance), isteğe bağlı yazılım fan eğrisi (`fan_curve`) ve GPU OC senkronizasyonu (`gpu_oc.enabled`) sunar.
+- **`nitrosense-gui` (PySide6 / Qt6):** NitroSense 5.2.84'ün `app.asar` paketindeki tasarım dili ve Türkçe etiketlerinden (`tr.json`) uyarlanmış yerel Linux uygulaması. Özel SVG simgesi (`desktop/nitrosense.svg`), KDE/Wayland sistem tepsisi hızlı menüsü, 5 tam işlevli sekme (Ana Sayfa / Çalışma Modu + canlı göstergeler, Fan Kontrolü + **Grafiksel Sıcaklık Fan Eğrisi Editörü**, 60 saniyelik canlı İzleme grafikleri + **NVIDIA NVML Güç Limiti ve Saat Offseti Kontrolü**, **Ses (DTS:X Ultra + 10-Bant Eagle-GEQ + Kulaklık/Harici Çıkış)**, Sistem ve Pil + **Oyun Algılama Otomasyonu (Auto Game Mode)** + EC klavye arka ışığı), Koyu/Açık tema desteği ve klavye kısayolları (`Ctrl+T`, `Ctrl+R`, `Ctrl+Q`). Uygulama menüsünde **NitroSense Linux** olarak görünür.
+- **XPERI DTS:X Ultra PipeWire DSP (`audio/dts_profiles_10251758.json` & `nitrosense_dts.py`):** `XPERI DTS 1.14.18.0` paketinin `Acer10251758` klasöründen (`Realtek ALC245`, `1025:1758`) çıkarılan 7 adet 44.1/48 kHz Q30 biquad hoparlör kalibrasyon profili (`music`, `movie`, `voice`, `strategy`, `rpg`, `shooter`, `custom`), harici/kulaklık nötr profili (`headphone`), **10-Bant Grafik Ekolayzır (32 Hz - 16 kHz)**, TBHDX bas ve Diyalog Netliği desteği; harici LADSPA/LV2 eklentisi gerektirmeden doğrudan PipeWire yerleşik `bq_raw` ve `bq_peaking` motorlarıyla çalışır.
+- **`nitrosensectl`:** Canlı durum panosu (`status`, `watch`), profil değiştirme, fan kontrolü, DTS ses ve 10-bant EQ yönetimi (`audio`), pil/USB/özellik ayarları, klavye aydınlatma ve `Nitro ANV15-41.ini` RTX 4050 OC profilleri (`Quiet: 0/0`, `Balanced: 0/0`, `Performance: +100/+200 MHz`).
+- **`nitrosensed` (`systemd` servisi):** Başlangıçta ayarları geri yükler, AC/Pil geçişinde otomatik profil değiştirir, fiziksel **Nitro tuşuna (`E0 75` / `KEY_PROG1`)** basıldığında `nitrosense-gui` penceresini doğrudan açar veya öne getirir (tek örnek / single-instance), sıcaklığa göre yazılım fan eğrisi (`fan_curve`), NVML GPU güç limiti / OC senkronizasyonu (`gpu_oc`) ve **Oyun Algılama Otomasyonu (`game_mode`: `gamemoded` veya süreç listesi)** sunar.
 - **Otomatik Backend Algılama:** `nitrosense_wmi` yüklüyse doğrudan onu kullanır; yüklenmediyse mevcut `linuwu_sense` üzerinden de çalışır.
 
 ## Kurulum
 
-### Seçenek A — Mevcut `linuwu_sense` ile yan yana (güvenli test)
+### Seçenek A: Mevcut `linuwu_sense` ile yan yana (güvenli test)
 ```bash
 cd /home/mes/MesArch/nitrosense-linux
 sudo ./install.sh
 ```
 
-### Seçenek B — `linuwu_sense` / `acer_wmi` yerine tamamen geçiş (Hotkey/Mode tuşu sahipliği dahil)
+### Seçenek B: `linuwu_sense` / `acer_wmi` yerine tamamen geçiş (Hotkey/Mode tuşu sahipliği dahil)
 ```bash
 cd /home/mes/MesArch/nitrosense-linux
 sudo ./install.sh --replace-linuwu
@@ -74,6 +74,12 @@ nitrosensectl feature win-key-lock on
 nitrosensectl gpu-oc status
 sudo nitrosensectl gpu-oc apply
 sudo nitrosensectl gpu-oc reset
+
+# XPERI DTS:X Ultra PipeWire ses profilleri ve 10-bant EQ
+nitrosensectl audio status
+nitrosensectl audio music
+nitrosensectl audio headphone --eq on --bands 2,3,1,0,0,0,1,2,2,1
+nitrosensectl audio off
 ```
 
 ## Protokol Belgesi

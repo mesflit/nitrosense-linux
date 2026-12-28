@@ -23,8 +23,11 @@ from typing import Any, Deque, Optional
 
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, QSocketNotifier
 from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
     QColor,
     QFont,
+    QIcon,
     QKeySequence,
     QPainter,
     QPainterPath,
@@ -41,13 +44,16 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
     QSpinBox,
     QStackedWidget,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -58,10 +64,23 @@ from nitrosense_backend import (
     detect_nvidia_pci_id,
     load_config,
 )
-from nitrosense_dts import get_dts_status, set_dts_mode
+from nitrosense_dts import EAGLE_GEQ_FREQS, get_dts_status, set_dts_mode
 
 DEFAULT_SOCKET = Path("/run/nitrosensed.sock")
 DEFAULT_CONFIG = Path("/etc/nitrosense/config.json")
+USER_GUI_STATE = Path.home() / ".config" / "nitrosense" / "gui-state.json"
+
+
+def load_app_icon() -> QIcon:
+    for candidate in (
+        Path("/usr/share/icons/hicolor/scalable/apps/nitrosense.svg"),
+        Path(__file__).resolve().parent.parent / "desktop" / "nitrosense.svg",
+    ):
+        if candidate.exists():
+            icon = QIcon(str(candidate))
+            if not icon.isNull():
+                return icon
+    return QIcon.fromTheme("nitrosense")
 
 # Real NitroSense 5.2.84 profile labels from tr.json
 PROFILE_LABELS = {
@@ -229,7 +248,7 @@ def build_stylesheet(t: dict[str, str]) -> str:
         border-color: {t['accent']};
         color: {t['accent_text']};
     }}
-    QComboBox, QSpinBox {{
+    QComboBox, QSpinBox, QLineEdit {{
         background-color: {t['surface_alt']};
         color: {t['text']};
         border: 1px solid {t['border']};
@@ -237,7 +256,7 @@ def build_stylesheet(t: dict[str, str]) -> str:
         padding: 6px 10px;
         min-height: 28px;
     }}
-    QComboBox:focus, QSpinBox:focus {{
+    QComboBox:focus, QSpinBox:focus, QLineEdit:focus {{
         border: 2px solid {t['focus']};
     }}
     QCheckBox {{
@@ -260,6 +279,9 @@ def build_stylesheet(t: dict[str, str]) -> str:
     QCheckBox:focus {{
         color: {t['focus']};
     }}
+    QSlider {{
+        background: transparent;
+    }}
     QSlider::groove:horizontal {{
         height: 6px;
         background: {t['border_subtle']};
@@ -276,6 +298,23 @@ def build_stylesheet(t: dict[str, str]) -> str:
         height: 16px;
         margin: -6px 0;
         border-radius: 8px;
+    }}
+    QSlider::groove:vertical {{
+        width: 6px;
+        background: {t['border_subtle']};
+        border-radius: 3px;
+    }}
+    QSlider::add-page:vertical {{
+        background: {t['accent']};
+        border-radius: 3px;
+    }}
+    QSlider::handle:vertical {{
+        background: {t['text']};
+        border: 2px solid {t['accent']};
+        width: 14px;
+        height: 14px;
+        margin: 0 -5px;
+        border-radius: 7px;
     }}
     QScrollArea {{
         border: none;
@@ -436,6 +475,111 @@ class LiveChart(QWidget):
         p.end()
 
 
+class FanCurveCanvas(QWidget):
+    """Visual CPU/GPU temperature-vs-fan-% curve canvas with live temperature markers."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setMinimumHeight(185)
+        self.theme = THEMES["dark"]
+        self.cpu_points: list[list[int]] = [[45, 25], [55, 35], [65, 50], [75, 70], [85, 90], [92, 100]]
+        self.gpu_points: list[list[int]] = [[45, 20], [55, 35], [65, 55], [75, 75], [82, 95], [88, 100]]
+        self.live_cpu_t: Optional[float] = None
+        self.live_gpu_t: Optional[float] = None
+
+    def set_theme(self, theme: dict[str, str]) -> None:
+        self.theme = theme
+        self.update()
+
+    def set_curves(self, cpu_pts: list[list[int]], gpu_pts: list[list[int]]) -> None:
+        self.cpu_points = sorted([[int(a), int(b)] for a, b in cpu_pts], key=lambda x: x[0])
+        self.gpu_points = sorted([[int(a), int(b)] for a, b in gpu_pts], key=lambda x: x[0])
+        self.update()
+
+    def set_live_temps(self, cpu_t: Optional[float], gpu_t: Optional[float]) -> None:
+        self.live_cpu_t = cpu_t
+        self.live_gpu_t = gpu_t
+        self.update()
+
+    def paintEvent(self, _ev: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        rect = self.rect()
+        plot = QRectF(42, 26, max(120, rect.width() - 56), max(80, rect.height() - 50))
+
+        # Legend header
+        f_title = QFont("Inter", 9)
+        f_title.setBold(True)
+        p.setFont(f_title)
+        p.setPen(QColor(self.theme["text"]))
+        p.drawText(int(plot.left()), 16, "Sıcaklık (°C) -> Hedef Fan (%)")
+
+        lx = plot.right() - 125
+        for label, ckey in (("CPU", "chart_cpu"), ("GPU", "chart_gpu")):
+            p.setPen(QPen(QColor(self.theme[ckey]), 3))
+            p.drawLine(int(lx), 12, int(lx + 14), 12)
+            p.setPen(QColor(self.theme["text_muted"]))
+            p.drawText(int(lx + 19), 16, label)
+            lx += 62
+
+        # Grid
+        f_axis = QFont("Inter", 8)
+        p.setFont(f_axis)
+        grid_pen = QPen(QColor(self.theme["border_subtle"]), 1)
+        for pct in (0, 25, 50, 75, 100):
+            y = plot.bottom() - (pct / 100.0) * plot.height()
+            p.setPen(grid_pen)
+            p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
+            p.setPen(QColor(self.theme["text_muted"]))
+            p.drawText(QRectF(2, y - 8, 36, 16), Qt.AlignRight | Qt.AlignVCenter, f"{pct}%")
+
+        t_min, t_max = 30.0, 100.0
+        for tc in (30, 45, 60, 75, 90, 100):
+            x = plot.left() + ((tc - t_min) / (t_max - t_min)) * plot.width()
+            p.setPen(grid_pen)
+            p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
+            p.setPen(QColor(self.theme["text_muted"]))
+            p.drawText(QRectF(x - 16, plot.bottom() + 4, 32, 16), Qt.AlignCenter, f"{tc}°")
+
+        def _xy(temp_c: float, pct: float) -> QPointF:
+            tx = max(t_min, min(t_max, temp_c))
+            ty = max(0.0, min(100.0, pct))
+            return QPointF(
+                plot.left() + ((tx - t_min) / (t_max - t_min)) * plot.width(),
+                plot.bottom() - (ty / 100.0) * plot.height(),
+            )
+
+        # Live temperature vertical markers
+        for live_t, ckey in ((self.live_cpu_t, "chart_cpu"), (self.live_gpu_t, "chart_gpu")):
+            if live_t is not None and live_t > 0:
+                pt = _xy(live_t, 0)
+                pen = QPen(QColor(self.theme[ckey]), 1.2, Qt.DashLine)
+                p.setPen(pen)
+                p.drawLine(QPointF(pt.x(), plot.top()), QPointF(pt.x(), plot.bottom()))
+
+        # Curve polylines + point dots
+        for pts, ckey in ((self.cpu_points, "chart_cpu"), (self.gpu_points, "chart_gpu")):
+            if not pts:
+                continue
+            path = QPainterPath()
+            col = QColor(self.theme[ckey])
+            for idx, (tc, pct) in enumerate(pts):
+                qpt = _xy(float(tc), float(pct))
+                if idx == 0:
+                    path.moveTo(qpt)
+                else:
+                    path.lineTo(qpt)
+            p.setPen(QPen(col, 2.4))
+            p.drawPath(path)
+            p.setBrush(col)
+            p.setPen(QPen(QColor(self.theme["surface"]), 1.5))
+            for tc, pct in pts:
+                p.drawEllipse(_xy(float(tc), float(pct)), 4.0, 4.0)
+
+        p.end()
+
+
 def ipc_call(payload: dict[str, Any], sock_path: Path = DEFAULT_SOCKET) -> Optional[dict[str, Any]]:
     if not sock_path.exists():
         return None
@@ -469,8 +613,17 @@ class NitroSenseWindow(QMainWindow):
         self.selected_kb_color = QColor("#FF001E")
         self._syncing_ui = False
         self._first_load_done = False
+        self._config_loaded = False
+        self._force_quit = False
+        self.tray_icon: Optional[QSystemTrayIcon] = None
+        self._gui_prefs = self._load_gui_prefs()
+
+        self._app_icon = load_app_icon()
+        if not self._app_icon.isNull():
+            self.setWindowIcon(self._app_icon)
 
         self._build_ui()
+        self._setup_tray()
         self._apply_theme("dark")
         self._bind_shortcuts()
 
@@ -480,8 +633,112 @@ class NitroSenseWindow(QMainWindow):
         self.timer.start()
         QTimer.singleShot(50, self.refresh_state)
 
+    @staticmethod
+    def _load_gui_prefs() -> dict[str, Any]:
+        prefs: dict[str, Any] = {"close_to_tray": True}
+        if USER_GUI_STATE.exists():
+            try:
+                loaded = json.loads(USER_GUI_STATE.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    prefs.update(loaded)
+            except Exception:
+                pass
+        return prefs
+
+    def _save_gui_prefs(self) -> None:
+        try:
+            USER_GUI_STATE.parent.mkdir(parents=True, exist_ok=True)
+            USER_GUI_STATE.write_text(json.dumps(self._gui_prefs, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _setup_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        tray = QSystemTrayIcon(self._app_icon, self)
+        tray.setToolTip("NitroSense Linux")
+
+        menu = QMenu(self)
+        act_toggle = QAction("Göster / Gizle", self)
+        act_toggle.triggered.connect(self._toggle_window_visibility)
+        menu.addAction(act_toggle)
+        menu.addSeparator()
+
+        prof_menu = menu.addMenu("Profil")
+        for key, label in (("eco", "Eko"), ("quiet", "Sessiz"), ("balanced", "Dengeli"), ("performance", "Performans")):
+            act = QAction(label, self)
+            act.triggered.connect(lambda _c=False, k=key: self.on_select_profile(k))
+            prof_menu.addAction(act)
+
+        fan_menu = menu.addMenu("Fan")
+        act_fa = QAction("Otomatik", self)
+        act_fa.triggered.connect(lambda: self.on_fan_mode("auto"))
+        fan_menu.addAction(act_fa)
+        act_fm = QAction("Maksimum", self)
+        act_fm.triggered.connect(lambda: self.on_fan_mode("max"))
+        fan_menu.addAction(act_fm)
+
+        dts_menu = menu.addMenu("Ses (DTS:X)")
+        for key, label in (
+            ("off", "Kapalı (Ham)"),
+            ("music", "Müzik"),
+            ("movie", "Film"),
+            ("voice", "Ses"),
+            ("shooter", "Oyun: Nişancı"),
+            ("rpg", "Oyun: RPG"),
+            ("headphone", "Kulaklık / Harici"),
+        ):
+            act = QAction(label, self)
+            act.triggered.connect(lambda _c=False, k=key: self.on_select_dts_mode(k))
+            dts_menu.addAction(act)
+
+        menu.addSeparator()
+        act_quit = QAction("Çıkış", self)
+        act_quit.triggered.connect(self.quit_application)
+        menu.addAction(act_quit)
+
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self.tray_icon = tray
+
+    def _toggle_window_visibility(self) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            self.refresh_state()
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self._toggle_window_visibility()
+
+    def quit_application(self) -> None:
+        self._force_quit = True
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
+        QApplication.quit()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if (
+            not self._force_quit
+            and self.tray_icon is not None
+            and self.tray_icon.isVisible()
+            and getattr(self, "chk_close_to_tray", None) is not None
+            and self.chk_close_to_tray.isChecked()
+        ):
+            event.ignore()
+            self.hide()
+            return
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
+        super().closeEvent(event)
+        QApplication.quit()
+
     def _bind_shortcuts(self) -> None:
-        QShortcut(QKeySequence("Ctrl+Q"), self, activated=self.close)
+        QShortcut(QKeySequence("Ctrl+Q"), self, activated=self.quit_application)
         QShortcut(QKeySequence("Ctrl+R"), self, activated=self.refresh_state)
         QShortcut(QKeySequence("Ctrl+T"), self, activated=self.toggle_theme)
 
@@ -678,9 +935,11 @@ class NitroSenseWindow(QMainWindow):
         return page
 
     def _build_fan_page(self) -> QWidget:
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        container = QWidget()
+        lay = QVBoxLayout(container)
+        lay.setContentsMargins(0, 0, 4, 0)
         lay.setSpacing(14)
 
         mode_card, mode_lay = self._card()
@@ -706,7 +965,7 @@ class NitroSenseWindow(QMainWindow):
 
         # Custom sliders card
         custom_card, c_lay = self._card()
-        c_title = QLabel("Özel Fan Hızı (%0 - %100)")
+        c_title = QLabel("Sabit Özel Fan Hızı (%0 - %100)")
         c_title.setObjectName("SectionTitle")
         c_lay.addWidget(c_title)
 
@@ -765,13 +1024,96 @@ class NitroSenseWindow(QMainWindow):
         c_lay.addLayout(apply_row)
         lay.addWidget(custom_card)
 
+        # Graphical temperature-based fan curve editor card
+        curve_card, fc_lay = self._card()
+        fc_head = QHBoxLayout()
+        fc_title = QLabel("Sıcaklığa Göre Fan Eğrisi (nitrosensed)")
+        fc_title.setObjectName("SectionTitle")
+        fc_head.addWidget(fc_title, 1)
+
+        self.chk_fan_curve = QCheckBox("Otomatik Fan Eğrisini Etkinleştir")
+        self.chk_fan_curve.setCursor(Qt.PointingHandCursor)
+        fc_head.addWidget(self.chk_fan_curve)
+        fc_lay.addLayout(fc_head)
+
+        self.fan_curve_canvas = FanCurveCanvas()
+        fc_lay.addWidget(self.fan_curve_canvas)
+
+        fc_grid = QGridLayout()
+        fc_grid.setSpacing(6)
+        fc_grid.addWidget(QLabel("Nokta"), 0, 0)
+        fc_grid.addWidget(QLabel("CPU °C"), 1, 0)
+        fc_grid.addWidget(QLabel("CPU %"), 2, 0)
+        fc_grid.addWidget(QLabel("GPU °C"), 3, 0)
+        fc_grid.addWidget(QLabel("GPU %"), 4, 0)
+
+        self.curve_cpu_spins: list[tuple[QSpinBox, QSpinBox]] = []
+        self.curve_gpu_spins: list[tuple[QSpinBox, QSpinBox]] = []
+        default_cpu = [[45, 25], [55, 35], [65, 50], [75, 70], [85, 90], [92, 100]]
+        default_gpu = [[45, 20], [55, 35], [65, 55], [75, 75], [82, 95], [88, 100]]
+        for idx in range(6):
+            hdr = QLabel(f"#{idx + 1}")
+            hdr.setObjectName("Muted")
+            hdr.setAlignment(Qt.AlignCenter)
+            fc_grid.addWidget(hdr, 0, idx + 1)
+
+            ct = QSpinBox()
+            ct.setRange(30, 100)
+            ct.setSuffix("°")
+            ct.setValue(default_cpu[idx][0])
+            cp = QSpinBox()
+            cp.setRange(20, 100)
+            cp.setSuffix("%")
+            cp.setValue(default_cpu[idx][1])
+
+            gt = QSpinBox()
+            gt.setRange(30, 100)
+            gt.setSuffix("°")
+            gt.setValue(default_gpu[idx][0])
+            gp = QSpinBox()
+            gp.setRange(20, 100)
+            gp.setSuffix("%")
+            gp.setValue(default_gpu[idx][1])
+
+            for sp in (ct, cp, gt, gp):
+                sp.valueChanged.connect(self._update_curve_preview)
+
+            fc_grid.addWidget(ct, 1, idx + 1)
+            fc_grid.addWidget(cp, 2, idx + 1)
+            fc_grid.addWidget(gt, 3, idx + 1)
+            fc_grid.addWidget(gp, 4, idx + 1)
+            self.curve_cpu_spins.append((ct, cp))
+            self.curve_gpu_spins.append((gt, gp))
+
+        fc_lay.addLayout(fc_grid)
+
+        fc_foot = QHBoxLayout()
+        fc_foot.addWidget(QLabel("Histerezis (°C):"))
+        self.spin_curve_hyst = QSpinBox()
+        self.spin_curve_hyst.setRange(1, 15)
+        self.spin_curve_hyst.setValue(3)
+        self.spin_curve_hyst.setSuffix("°C")
+        fc_foot.addWidget(self.spin_curve_hyst)
+        fc_foot.addStretch(1)
+
+        self.btn_save_fan_curve = QPushButton("Eğriyi Kaydet ve Uygula")
+        self.btn_save_fan_curve.setProperty("primary", True)
+        self.btn_save_fan_curve.setCursor(Qt.PointingHandCursor)
+        self.btn_save_fan_curve.clicked.connect(self.on_save_fan_curve)
+        fc_foot.addWidget(self.btn_save_fan_curve)
+        fc_lay.addLayout(fc_foot)
+        lay.addWidget(curve_card)
+
         lay.addStretch(1)
-        return page
+        scroll.setWidget(container)
+        return scroll
 
     def _build_monitor_page(self) -> QWidget:
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        container = QWidget()
+        lay = QVBoxLayout(container)
+        lay.setContentsMargins(0, 0, 4, 0)
         lay.setSpacing(12)
 
         top_bar = QHBoxLayout()
@@ -792,8 +1134,9 @@ class NitroSenseWindow(QMainWindow):
             105.0,
             [("CPU", "chart_cpu"), ("GPU", "chart_gpu"), ("Sistem", "chart_sys")],
         )
+        self.temp_chart.setMinimumHeight(165)
         t_lay.addWidget(self.temp_chart)
-        lay.addWidget(t_card, 1)
+        lay.addWidget(t_card)
 
         f_card, f_lay = self._card()
         self.fan_chart = LiveChart(
@@ -802,35 +1145,83 @@ class NitroSenseWindow(QMainWindow):
             7500.0,
             [("CPU Fan", "chart_cpu"), ("GPU Fan", "chart_gpu")],
         )
+        self.fan_chart.setMinimumHeight(165)
         f_lay.addWidget(self.fan_chart)
-        lay.addWidget(f_card, 1)
+        lay.addWidget(f_card)
 
-        # GPU OC (Nitro ANV15-41.ini) card
+        # RTX 4050 NVML GPU Power Limit & Clock Control card
         oc_card, oc_lay = self._card()
         oc_head = QHBoxLayout()
-        oc_title = QLabel("GPU Hız Aşırtma Profili (Nitro ANV15-41.ini)")
+        oc_title = QLabel("NVIDIA GPU Kontrolü (NVML Güç Limiti ve Saat Offseti)")
         oc_title.setObjectName("SectionTitle")
         oc_head.addWidget(oc_title, 1)
 
-        self.btn_oc_apply = QPushButton("Profil OC Uygula")
-        self.btn_oc_apply.setProperty("primary", True)
+        self.btn_oc_apply = QPushButton("Nitro INI OC")
         self.btn_oc_apply.setCursor(Qt.PointingHandCursor)
         self.btn_oc_apply.clicked.connect(self.on_gpu_oc_apply)
         oc_head.addWidget(self.btn_oc_apply)
 
-        self.btn_oc_reset = QPushButton("OC Sıfırla")
+        self.btn_oc_reset = QPushButton("Varsayılana Sıfırla")
         self.btn_oc_reset.setCursor(Qt.PointingHandCursor)
         self.btn_oc_reset.clicked.connect(self.on_gpu_oc_reset)
         oc_head.addWidget(self.btn_oc_reset)
         oc_lay.addLayout(oc_head)
 
-        self.oc_info_lbl = QLabel("GPU OC bilgisi okunuyor...")
+        self.oc_info_lbl = QLabel("GPU NVML bilgisi okunuyor...")
         self.oc_info_lbl.setObjectName("Muted")
         self.oc_info_lbl.setWordWrap(True)
         oc_lay.addWidget(self.oc_info_lbl)
+
+        self.chk_gpu_oc_sync = QCheckBox("Profil değişiminde Nitro ANV15-41.ini OC tablosunu otomatik uygula")
+        self.chk_gpu_oc_sync.setCursor(Qt.PointingHandCursor)
+        oc_lay.addWidget(self.chk_gpu_oc_sync)
+
+        pwr_row = QHBoxLayout()
+        pwr_lbl = QLabel("GPU Güç Limiti (W)")
+        pwr_lbl.setFixedWidth(145)
+        self.sld_gpu_power = QSlider(Qt.Horizontal)
+        self.sld_gpu_power.setRange(25, 75)
+        self.sld_gpu_power.setValue(60)
+        self.sld_gpu_power.setCursor(Qt.PointingHandCursor)
+        self.spin_gpu_power = QSpinBox()
+        self.spin_gpu_power.setRange(25, 75)
+        self.spin_gpu_power.setValue(60)
+        self.spin_gpu_power.setSuffix(" W")
+        self.sld_gpu_power.valueChanged.connect(self.spin_gpu_power.setValue)
+        self.spin_gpu_power.valueChanged.connect(self.sld_gpu_power.setValue)
+        pwr_row.addWidget(pwr_lbl)
+        pwr_row.addWidget(self.sld_gpu_power, 1)
+        pwr_row.addWidget(self.spin_gpu_power)
+        oc_lay.addLayout(pwr_row)
+
+        clk_row = QHBoxLayout()
+        clk_row.addWidget(QLabel("Çekirdek Offset:"))
+        self.spin_gpu_core = QSpinBox()
+        self.spin_gpu_core.setRange(-200, 250)
+        self.spin_gpu_core.setSingleStep(10)
+        self.spin_gpu_core.setSuffix(" MHz")
+        clk_row.addWidget(self.spin_gpu_core)
+
+        clk_row.addSpacing(12)
+        clk_row.addWidget(QLabel("Bellek Offset:"))
+        self.spin_gpu_mem = QSpinBox()
+        self.spin_gpu_mem.setRange(-500, 600)
+        self.spin_gpu_mem.setSingleStep(25)
+        self.spin_gpu_mem.setSuffix(" MHz")
+        clk_row.addWidget(self.spin_gpu_mem)
+
+        clk_row.addStretch(1)
+        self.btn_gpu_apply = QPushButton("GPU Ayarlarını Uygula")
+        self.btn_gpu_apply.setProperty("primary", True)
+        self.btn_gpu_apply.setCursor(Qt.PointingHandCursor)
+        self.btn_gpu_apply.clicked.connect(self.on_gpu_control_apply)
+        clk_row.addWidget(self.btn_gpu_apply)
+        oc_lay.addLayout(clk_row)
         lay.addWidget(oc_card)
 
-        return page
+        lay.addStretch(1)
+        scroll.setWidget(container)
+        return scroll
 
     def _build_audio_page(self) -> QWidget:
         scroll = QScrollArea()
@@ -891,6 +1282,7 @@ class NitroSenseWindow(QMainWindow):
             ("rpg", "Oyun: RPG", "Geniş atmosfer ve orkestral gövde (8 biquad)"),
             ("shooter", "Oyun: Nişancı", "Ayak sesi ve tiz yön vurgusu (10 biquad)"),
             ("custom", "Özel", "Temel nötr hoparlör kalibrasyonu (9 biquad)"),
+            ("headphone", "Kulaklık / Harici Çıkış", "Dahili hoparlör telafisi olmadan kulaklık, Bluetooth veya harici hoparlör + 10-bant EQ"),
         ]
         for idx, (key, title, desc) in enumerate(dts_entries):
             btn = QPushButton(f"{title}\n{desc}")
@@ -900,9 +1292,77 @@ class NitroSenseWindow(QMainWindow):
             btn.clicked.connect(lambda _c=False, k=key: self.on_select_dts_mode(k))
             self.dts_mode_group.addButton(btn)
             self.dts_mode_buttons[key] = btn
-            dts_grid.addWidget(btn, idx // 2, idx % 2)
+            if key == "headphone":
+                dts_grid.addWidget(btn, idx // 2, 0, 1, 2)
+            else:
+                dts_grid.addWidget(btn, idx // 2, idx % 2)
         modes_lay.addLayout(dts_grid)
         lay.addWidget(modes_card)
+
+        # 10-Band Eagle-GEQ Graphic Equalizer card
+        eq_card, eq_lay = self._card()
+        eq_head = QHBoxLayout()
+        eq_title = QLabel("10-Bant Grafik Ekolayzır (DTS Eagle-GEQ)")
+        eq_title.setObjectName("SectionTitle")
+        eq_head.addWidget(eq_title, 1)
+
+        self.chk_dts_eq = QCheckBox("Ekolayzırı Etkinleştir")
+        self.chk_dts_eq.setCursor(Qt.PointingHandCursor)
+        self.chk_dts_eq.toggled.connect(self.on_dts_option_changed)
+        eq_head.addWidget(self.chk_dts_eq)
+        eq_lay.addLayout(eq_head)
+
+        eq_cols = QHBoxLayout()
+        eq_cols.setSpacing(6)
+        self.eq_sliders: list[QSlider] = []
+        self.eq_val_labels: list[QLabel] = []
+        for idx, freq in enumerate(EAGLE_GEQ_FREQS):
+            col = QVBoxLayout()
+            col.setSpacing(4)
+            col.setAlignment(Qt.AlignHCenter)
+
+            val_lbl = QLabel("0 dB")
+            val_lbl.setObjectName("Muted")
+            val_lbl.setAlignment(Qt.AlignCenter)
+            val_lbl.setFixedWidth(48)
+
+            sld = QSlider(Qt.Vertical)
+            sld.setRange(-12, 12)
+            sld.setValue(0)
+            sld.setTickPosition(QSlider.TicksBothSides)
+            sld.setTickInterval(6)
+            sld.setMinimumHeight(120)
+            sld.setCursor(Qt.PointingHandCursor)
+            sld.valueChanged.connect(lambda v, lbl=val_lbl: lbl.setText(f"{v:+d} dB" if v else "0 dB"))
+
+            f_txt = f"{freq // 1000}k" if freq >= 1000 else f"{freq}"
+            freq_lbl = QLabel(f"{f_txt} Hz")
+            freq_lbl.setObjectName("Muted")
+            freq_lbl.setAlignment(Qt.AlignCenter)
+
+            col.addWidget(val_lbl)
+            col.addWidget(sld, 1, Qt.AlignHCenter)
+            col.addWidget(freq_lbl)
+            eq_cols.addLayout(col)
+            self.eq_sliders.append(sld)
+            self.eq_val_labels.append(val_lbl)
+        eq_lay.addLayout(eq_cols)
+
+        eq_foot = QHBoxLayout()
+        eq_foot.addStretch(1)
+        self.btn_eq_reset = QPushButton("Sıfırla (0 dB)")
+        self.btn_eq_reset.setCursor(Qt.PointingHandCursor)
+        self.btn_eq_reset.clicked.connect(self.on_dts_eq_reset)
+        eq_foot.addWidget(self.btn_eq_reset)
+
+        self.btn_eq_apply = QPushButton("Ekolayzırı Uygula")
+        self.btn_eq_apply.setProperty("primary", True)
+        self.btn_eq_apply.setCursor(Qt.PointingHandCursor)
+        self.btn_eq_apply.clicked.connect(self.on_dts_eq_apply)
+        eq_foot.addWidget(self.btn_eq_apply)
+        eq_lay.addLayout(eq_foot)
+        lay.addWidget(eq_card)
+
         lay.addStretch(1)
         scroll.setWidget(container)
         return scroll
@@ -914,6 +1374,73 @@ class NitroSenseWindow(QMainWindow):
         lay = QVBoxLayout(container)
         lay.setContentsMargins(0, 0, 4, 0)
         lay.setSpacing(14)
+
+        # Auto Game Mode card
+        gm_card, gm_lay = self._card()
+        gm_head = QHBoxLayout()
+        gm_title = QLabel("Oyun Algılama Otomasyonu (Auto Game Mode)")
+        gm_title.setObjectName("SectionTitle")
+        gm_head.addWidget(gm_title, 1)
+
+        self.lbl_game_mode_status = QLabel("Durum: Beklemede")
+        self.lbl_game_mode_status.setObjectName("Muted")
+        gm_head.addWidget(self.lbl_game_mode_status)
+        gm_lay.addLayout(gm_head)
+
+        self.chk_gm_enable = QCheckBox("Oyun başladığında otomatik Performans ve DTS oyun moduna geç")
+        self.chk_gm_enable.setCursor(Qt.PointingHandCursor)
+        gm_lay.addWidget(self.chk_gm_enable)
+
+        self.chk_gm_gamemoded = QCheckBox("GameMode (gamemoded) etkinliğini otomatik algıla")
+        self.chk_gm_gamemoded.setChecked(True)
+        self.chk_gm_gamemoded.setCursor(Qt.PointingHandCursor)
+        gm_lay.addWidget(self.chk_gm_gamemoded)
+
+        gm_grid = QGridLayout()
+        gm_grid.setSpacing(8)
+        gm_grid.addWidget(QLabel("Oyun Profili"), 0, 0)
+        self.cmb_gm_profile = QComboBox()
+        self.cmb_gm_profile.addItems(["Performans", "Turbo", "Dengeli"])
+        gm_grid.addWidget(self.cmb_gm_profile, 0, 1)
+
+        gm_grid.addWidget(QLabel("Oyun Fan Modu"), 0, 2)
+        self.cmb_gm_fan = QComboBox()
+        self.cmb_gm_fan.addItems(["Otomatik", "Maksimum"])
+        gm_grid.addWidget(self.cmb_gm_fan, 0, 3)
+
+        gm_grid.addWidget(QLabel("Oyun DTS Modu"), 1, 0)
+        self.cmb_gm_dts = QComboBox()
+        self.cmb_gm_dts.addItems(["Değiştirme", "Oyun: Nişancı", "Oyun: RPG", "Oyun: Strateji", "Film", "Müzik"])
+        gm_grid.addWidget(self.cmb_gm_dts, 1, 1)
+
+        gm_grid.addWidget(QLabel("İzlenen Süreçler"), 2, 0)
+        self.txt_gm_procs = QLineEdit()
+        self.txt_gm_procs.setPlaceholderText("gamescope, wine64-preloader, cs2, dota2, cyberpunk2077")
+        gm_grid.addWidget(self.txt_gm_procs, 2, 1, 1, 3)
+        gm_lay.addLayout(gm_grid)
+
+        gm_foot = QHBoxLayout()
+        gm_foot.addStretch(1)
+        self.btn_gm_save = QPushButton("Oyun Otomasyonunu Kaydet")
+        self.btn_gm_save.setProperty("primary", True)
+        self.btn_gm_save.setCursor(Qt.PointingHandCursor)
+        self.btn_gm_save.clicked.connect(self.on_save_game_mode)
+        gm_foot.addWidget(self.btn_gm_save)
+        gm_lay.addLayout(gm_foot)
+        lay.addWidget(gm_card)
+
+        # Tray / Window behavior card
+        ui_card, ui_lay = self._card()
+        ui_title = QLabel("Masaüstü ve Sistem Tepsisi")
+        ui_title.setObjectName("SectionTitle")
+        ui_lay.addWidget(ui_title)
+
+        self.chk_close_to_tray = QCheckBox("Pencere kapatıldığında sistem tepsisine küçült")
+        self.chk_close_to_tray.setCursor(Qt.PointingHandCursor)
+        self.chk_close_to_tray.setChecked(bool(self._gui_prefs.get("close_to_tray", True)))
+        self.chk_close_to_tray.toggled.connect(self.on_toggle_close_to_tray)
+        ui_lay.addWidget(self.chk_close_to_tray)
+        lay.addWidget(ui_card)
 
         # Battery & Charge card
         bat_card, bat_lay = self._card()
@@ -1032,6 +1559,7 @@ class NitroSenseWindow(QMainWindow):
             g.set_theme(t)
         self.temp_chart.set_theme(t)
         self.fan_chart.set_theme(t)
+        self.fan_curve_canvas.set_theme(t)
 
     def toggle_theme(self) -> None:
         self._apply_theme("light" if self.theme_name == "dark" else "dark")
@@ -1136,6 +1664,32 @@ class NitroSenseWindow(QMainWindow):
                     "CPU Fan": float(cpu_f) if cpu_f is not None else None,
                     "GPU Fan": float(gpu_f) if gpu_f is not None else None,
                 })
+            self.fan_curve_canvas.set_live_temps(cpu_t, gpu_t)
+
+            if self.tray_icon is not None:
+                c_str = f"{cpu_t:.0f}°C" if cpu_t is not None else "--"
+                g_str = f"{gpu_t:.0f}°C" if gpu_t is not None else "--"
+                p_lbl = PROFILE_LABELS.get(cur_prof or "", (cur_prof or "--", ""))[0]
+                self.tray_icon.setToolTip(f"NitroSense | CPU {c_str} | GPU {g_str} | {p_lbl}")
+
+            # Load daemon-persisted fan curve / game mode / GPU config once
+            if not self._config_loaded:
+                cfg_resp = ipc_call({"cmd": "get_config"})
+                if cfg_resp and cfg_resp.get("ok") and isinstance(cfg_resp.get("config"), dict):
+                    self.cfg = cfg_resp["config"]
+                self._sync_daemon_config_widgets()
+                self._config_loaded = True
+
+            # Daemon live flags (fan curve, auto game mode)
+            d_info = st.get("daemon") or {}
+            if "fan_curve_enabled" in d_info:
+                self.chk_fan_curve.setChecked(bool(d_info["fan_curve_enabled"]))
+            if d_info.get("game_mode_active"):
+                self.lbl_game_mode_status.setText(f"Aktif Oyun Algılandı: {d_info.get('detected_game') or 'oyun'}")
+            elif d_info.get("game_mode_enabled"):
+                self.lbl_game_mode_status.setText("Durum: Oyun bekleniyor (etkin)")
+            else:
+                self.lbl_game_mode_status.setText("Durum: Kapalı")
 
             # Fan controls
             fan_st = st["fan"]
@@ -1167,11 +1721,30 @@ class NitroSenseWindow(QMainWindow):
                 oc_table = self.cfg.get("gpu_oc", {}).get("pci_profiles", {}).get(pci_id, {})
                 cur_c = gpu.get("core_offset_mhz")
                 cur_m = gpu.get("mem_offset_mhz")
-                oc_txt = f"PCI: {pci_id} | Mevcut Offset: Çekirdek {cur_c if cur_c is not None else '--'} MHz, Bellek {cur_m if cur_m is not None else '--'} MHz"
+                p_lim = gpu.get("power_limit_w")
+                p_def = gpu.get("power_default_w")
+                p_min = gpu.get("power_min_w")
+                p_max = gpu.get("power_max_w")
+                oc_txt = (
+                    f"PCI: {pci_id} | Güç Limiti: {p_lim if p_lim is not None else '--'} W "
+                    f"(Varsayılan {p_def if p_def is not None else '--'} W, Aralık {p_min or '--'}-{p_max or '--'} W) | "
+                    f"Offset: Çekirdek {cur_c if cur_c is not None else '--'} MHz, Bellek {cur_m if cur_m is not None else '--'} MHz"
+                )
                 if "performance" in oc_table:
                     p_oc = oc_table["performance"]
-                    oc_txt += f" | Performans INI Hedefi: +{p_oc['core_mhz']} / +{p_oc['mem_mhz']} MHz"
+                    oc_txt += f" | INI: +{p_oc['core_mhz']} / +{p_oc['mem_mhz']} MHz"
                 self.oc_info_lbl.setText(oc_txt)
+                if p_min is not None and p_max is not None:
+                    lo, hi = max(5, int(round(p_min))), max(10, int(round(p_max)))
+                    if self.spin_gpu_power.minimum() != lo or self.spin_gpu_power.maximum() != hi:
+                        self.spin_gpu_power.setRange(lo, hi)
+                        self.sld_gpu_power.setRange(lo, hi)
+                if not self.spin_gpu_power.hasFocus() and p_lim is not None:
+                    self.spin_gpu_power.setValue(int(round(p_lim)))
+                if not self.spin_gpu_core.hasFocus() and cur_c is not None:
+                    self.spin_gpu_core.setValue(int(cur_c))
+                if not self.spin_gpu_mem.hasFocus() and cur_m is not None:
+                    self.spin_gpu_mem.setValue(int(cur_m))
             else:
                 self.home_gpu_lbl.setText("Ayrık NVIDIA GPU uyku modunda veya algılanmadı.")
                 self.oc_info_lbl.setText("NVIDIA GPU aktif değil.")
@@ -1220,10 +1793,148 @@ class NitroSenseWindow(QMainWindow):
             )
             self.chk_dts_bass.setChecked(bool(dts.get("bass_boost", True)))
             self.chk_dts_dialog.setChecked(bool(dts.get("dialog", False)))
+            self.chk_dts_eq.setChecked(bool(dts.get("eq_enabled", False)))
+            eq_bands = dts.get("eq_bands") or [0.0] * len(self.eq_sliders)
+            if not any(s.isSliderDown() for s in self.eq_sliders):
+                for sld, val in zip(self.eq_sliders, eq_bands):
+                    sld.setValue(int(round(float(val))))
             for k, b in self.dts_mode_buttons.items():
                 b.setChecked(k == active_dts)
         finally:
             self._syncing_ui = False
+
+    def _sync_daemon_config_widgets(self) -> None:
+        fc = self.cfg.get("fan_curve", {})
+        self.chk_fan_curve.setChecked(bool(fc.get("enabled", False)))
+        self.spin_curve_hyst.setValue(int(fc.get("hysteresis_c", 3)))
+        c_pts = fc.get("cpu_points") or []
+        g_pts = fc.get("gpu_points") or []
+        for idx, (ts, ps) in enumerate(self.curve_cpu_spins):
+            if idx < len(c_pts):
+                ts.setValue(int(c_pts[idx][0]))
+                ps.setValue(int(c_pts[idx][1]))
+        for idx, (ts, ps) in enumerate(self.curve_gpu_spins):
+            if idx < len(g_pts):
+                ts.setValue(int(g_pts[idx][0]))
+                ps.setValue(int(g_pts[idx][1]))
+        self._update_curve_preview()
+
+        oc_cfg = self.cfg.get("gpu_oc", {})
+        self.chk_gpu_oc_sync.setChecked(bool(oc_cfg.get("enabled", False) and oc_cfg.get("sync_with_profile", True)))
+
+        gm = self.cfg.get("game_mode", {})
+        self.chk_gm_enable.setChecked(bool(gm.get("enabled", False)))
+        self.chk_gm_gamemoded.setChecked(bool(gm.get("detect_gamemode", True)))
+        prof_map = {"performance": 0, "turbo": 1, "balanced": 2}
+        self.cmb_gm_profile.setCurrentIndex(prof_map.get(str(gm.get("game_profile", "performance")), 0))
+        self.cmb_gm_fan.setCurrentIndex(1 if gm.get("game_fan_mode") == "max" else 0)
+        dts_map = {"": 0, "shooter": 1, "rpg": 2, "strategy": 3, "movie": 4, "music": 5}
+        self.cmb_gm_dts.setCurrentIndex(dts_map.get(str(gm.get("game_dts_mode", "")), 0))
+        procs = gm.get("watched_processes") or []
+        self.txt_gm_procs.setText(", ".join(str(x) for x in procs))
+
+    def _update_curve_preview(self) -> None:
+        cpu_pts = [[ts.value(), ps.value()] for ts, ps in self.curve_cpu_spins]
+        gpu_pts = [[ts.value(), ps.value()] for ts, ps in self.curve_gpu_spins]
+        self.fan_curve_canvas.set_curves(cpu_pts, gpu_pts)
+
+    def on_save_fan_curve(self) -> None:
+        cpu_pts = [[ts.value(), ps.value()] for ts, ps in self.curve_cpu_spins]
+        gpu_pts = [[ts.value(), ps.value()] for ts, ps in self.curve_gpu_spins]
+        payload = {
+            "cmd": "set_fan_curve",
+            "enabled": self.chk_fan_curve.isChecked(),
+            "hysteresis_c": self.spin_curve_hyst.value(),
+            "cpu_points": cpu_pts,
+            "gpu_points": gpu_pts,
+        }
+        resp = ipc_call(payload)
+        if resp and resp.get("ok"):
+            st_txt = "etkinleştirildi" if payload["enabled"] else "kaydedildi (devre dışı)"
+            self.show_banner(f"Sıcaklığa göre fan eğrisi {st_txt}.", error=False)
+            self.refresh_state()
+        else:
+            err = resp.get("error") if resp else "nitrosensed servisine ulaşılamadı"
+            self.show_banner(f"Fan eğrisi kaydedilemedi: {err}", error=True)
+
+    def on_save_game_mode(self) -> None:
+        prof_vals = ["performance", "turbo", "balanced"]
+        fan_vals = ["auto", "max"]
+        dts_vals = ["", "shooter", "rpg", "strategy", "movie", "music"]
+        procs = [p.strip() for p in self.txt_gm_procs.text().split(",") if p.strip()]
+        payload = {
+            "cmd": "set_game_mode",
+            "enabled": self.chk_gm_enable.isChecked(),
+            "detect_gamemode": self.chk_gm_gamemoded.isChecked(),
+            "game_profile": prof_vals[self.cmb_gm_profile.currentIndex()],
+            "game_fan_mode": fan_vals[self.cmb_gm_fan.currentIndex()],
+            "game_dts_mode": dts_vals[self.cmb_gm_dts.currentIndex()],
+            "watched_processes": procs,
+        }
+        resp = ipc_call(payload)
+        if resp and resp.get("ok"):
+            self.show_banner("Oyun Algılama Otomasyonu ayarları kaydedildi.", error=False)
+            self.refresh_state()
+        else:
+            err = resp.get("error") if resp else "nitrosensed servisine ulaşılamadı"
+            self.show_banner(f"Oyun otomasyonu kaydedilemedi: {err}", error=True)
+
+    def on_toggle_close_to_tray(self, checked: bool) -> None:
+        self._gui_prefs["close_to_tray"] = bool(checked)
+        self._save_gui_prefs()
+
+    def _current_eq_bands(self) -> list[float]:
+        return [float(s.value()) for s in self.eq_sliders]
+
+    def on_dts_eq_apply(self) -> None:
+        cur = get_dts_status().get("mode", "off")
+        target = cur if cur != "off" else "custom"
+        ok, msg = set_dts_mode(
+            target,
+            bass_boost=self.chk_dts_bass.isChecked(),
+            dialog=self.chk_dts_dialog.isChecked(),
+            eq_enabled=True,
+            eq_bands=self._current_eq_bands(),
+        )
+        self.show_banner(msg, error=not ok)
+        self.refresh_state()
+
+    def on_dts_eq_reset(self) -> None:
+        self._syncing_ui = True
+        try:
+            for sld in self.eq_sliders:
+                sld.setValue(0)
+        finally:
+            self._syncing_ui = False
+        cur = get_dts_status().get("mode", "off")
+        if cur != "off":
+            ok, msg = set_dts_mode(
+                cur,
+                bass_boost=self.chk_dts_bass.isChecked(),
+                dialog=self.chk_dts_dialog.isChecked(),
+                eq_enabled=self.chk_dts_eq.isChecked(),
+                eq_bands=[0.0] * len(self.eq_sliders),
+            )
+            self.show_banner(msg, error=not ok)
+            self.refresh_state()
+        else:
+            self.show_banner("10-bant ekolayzır 0 dB olarak sıfırlandı.", error=False)
+
+    def on_gpu_control_apply(self) -> None:
+        payload = {
+            "cmd": "set_gpu_control",
+            "enabled": self.chk_gpu_oc_sync.isChecked(),
+            "sync_with_profile": self.chk_gpu_oc_sync.isChecked(),
+            "power_limit_w": float(self.spin_gpu_power.value()),
+            "core_mhz": self.spin_gpu_core.value(),
+            "mem_mhz": self.spin_gpu_mem.value(),
+        }
+        resp = ipc_call(payload)
+        if resp is not None:
+            self.show_banner(resp.get("message") or resp.get("error", "Tamamlandı"), error=not resp.get("ok"))
+            self.refresh_state()
+            return
+        self.show_banner("GPU güç limiti ve saat offseti için nitrosensed servisi çalışıyor olmalıdır.", error=True)
 
     @staticmethod
     def _sync_checkbox(chk: QCheckBox, val: Optional[str]) -> None:
@@ -1242,7 +1953,13 @@ class NitroSenseWindow(QMainWindow):
         if get_dts_status().get("mode") == "off" and mode != "off":
             bass = None
             dialog = None
-        ok, msg = set_dts_mode(mode, bass_boost=bass, dialog=dialog)
+        ok, msg = set_dts_mode(
+            mode,
+            bass_boost=bass,
+            dialog=dialog,
+            eq_enabled=self.chk_dts_eq.isChecked(),
+            eq_bands=self._current_eq_bands(),
+        )
         self.show_banner(msg, error=not ok)
         self.refresh_state()
 
@@ -1252,7 +1969,13 @@ class NitroSenseWindow(QMainWindow):
         cur = get_dts_status().get("mode", "off")
         if cur == "off":
             return
-        ok, msg = set_dts_mode(cur, bass_boost=self.chk_dts_bass.isChecked(), dialog=self.chk_dts_dialog.isChecked())
+        ok, msg = set_dts_mode(
+            cur,
+            bass_boost=self.chk_dts_bass.isChecked(),
+            dialog=self.chk_dts_dialog.isChecked(),
+            eq_enabled=self.chk_dts_eq.isChecked(),
+            eq_bands=self._current_eq_bands(),
+        )
         self.show_banner(msg, error=not ok)
         self.refresh_state()
 
@@ -1350,7 +2073,7 @@ class NitroSenseWindow(QMainWindow):
         self.refresh_state()
 
     def on_gpu_oc_reset(self) -> None:
-        resp = ipc_call({"cmd": "gpu_oc_reset"})
+        resp = ipc_call({"cmd": "set_gpu_control", "reset": True})
         if resp is not None:
             self.show_banner(resp.get("message") or resp.get("error", "Tamamlandı"), error=not resp.get("ok"))
             self.refresh_state()
@@ -1393,6 +2116,11 @@ def main() -> int:
 
     app = QApplication(sys.argv)
     app.setApplicationName("NitroSense Linux")
+    app.setDesktopFileName("nitrosense")
+    app.setQuitOnLastWindowClosed(False)
+    icon = load_app_icon()
+    if not icon.isNull():
+        app.setWindowIcon(icon)
     win = NitroSenseWindow()
 
     # Single-instance listener so pressing the Nitro key focuses the open window
