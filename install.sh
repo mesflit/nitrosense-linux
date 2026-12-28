@@ -15,16 +15,23 @@ fi
 echo "[1/5] Building kernel module for $(uname -r)..."
 make -C "$ROOT/kernel" KVER="$(uname -r)"
 
-echo "[2/5] Installing DKMS package nitrosense-wmi/5.2.84..."
-DKMS_DIR="/usr/src/nitrosense-wmi-5.2.84"
-rm -rf "$DKMS_DIR"
-mkdir -p "$DKMS_DIR/kernel"
-cp "$ROOT/dkms.conf" "$DKMS_DIR/"
-cp "$ROOT/kernel/nitrosense_wmi.c" "$ROOT/kernel/Makefile" "$DKMS_DIR/kernel/"
-dkms remove nitrosense-wmi/5.2.84 --all 2>/dev/null || true
-dkms add -m nitrosense-wmi -v 5.2.84
-dkms build -m nitrosense-wmi -v 5.2.84
-dkms install -m nitrosense-wmi -v 5.2.84 --force
+echo "[2/5] Installing kernel module nitrosense-wmi/5.2.84..."
+if command -v dkms >/dev/null 2>&1; then
+  DKMS_DIR="/usr/src/nitrosense-wmi-5.2.84"
+  rm -rf "$DKMS_DIR"
+  mkdir -p "$DKMS_DIR/kernel"
+  cp "$ROOT/dkms.conf" "$DKMS_DIR/"
+  cp "$ROOT/kernel/nitrosense_wmi.c" "$ROOT/kernel/Makefile" "$DKMS_DIR/kernel/"
+  dkms remove nitrosense-wmi/5.2.84 --all 2>/dev/null || true
+  dkms add -m nitrosense-wmi -v 5.2.84
+  dkms build -m nitrosense-wmi -v 5.2.84
+  dkms install -m nitrosense-wmi -v 5.2.84 --force
+else
+  echo "  Note: 'dkms' not found; installing module directly for $(uname -r)."
+  echo "  (Tip: install 'dkms' via 'sudo pacman -S dkms' for automatic rebuilds on kernel updates.)"
+  install -Dm644 "$ROOT/kernel/nitrosense_wmi.ko" "/lib/modules/$(uname -r)/extra/nitrosense_wmi.ko"
+  depmod -a "$(uname -r)"
+fi
 
 echo "[3/5] Installing userspace daemon, CLI, GUI, config, and udev/systemd files..."
 install -Dm755 "$ROOT/userspace/nitrosense_backend.py" /usr/local/lib/nitrosense/nitrosense_backend.py
