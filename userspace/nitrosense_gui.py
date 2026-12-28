@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import Any, Deque, Optional
 
-from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
+from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, QSocketNotifier
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -1250,12 +1250,80 @@ class NitroSenseWindow(QMainWindow):
         self.refresh_state()
 
 
+def _gui_socket_path() -> Path:
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(runtime) / "nitrosense-gui.sock"
+
+
+def _try_raise_existing_instance() -> bool:
+    sock_path = _gui_socket_path()
+    if not sock_path.exists():
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(1.0)
+            s.connect(str(sock_path))
+            s.sendall(b"raise")
+            return True
+    except OSError:
+        try:
+            sock_path.unlink()
+        except OSError:
+            pass
+        return False
+
+
 def main() -> int:
+    if _try_raise_existing_instance():
+        return 0
+
     app = QApplication(sys.argv)
     app.setApplicationName("NitroSense Linux")
     win = NitroSenseWindow()
+
+    # Single-instance listener so pressing the Nitro key focuses the open window
+    sock_path = _gui_socket_path()
+    srv: Optional[socket.socket] = None
+    notifier: Optional[QSocketNotifier] = None
+    try:
+        sock_path.parent.mkdir(parents=True, exist_ok=True)
+        if sock_path.exists():
+            sock_path.unlink()
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        srv.listen(4)
+        srv.setblocking(False)
+
+        def _on_ipc() -> None:
+            if srv is None:
+                return
+            try:
+                conn, _ = srv.accept()
+                with conn:
+                    conn.recv(64)
+            except OSError:
+                return
+            win.showNormal()
+            win.raise_()
+            win.activateWindow()
+            win.refresh_state()
+
+        notifier = QSocketNotifier(srv.fileno(), QSocketNotifier.Read, win)
+        notifier.activated.connect(_on_ipc)
+    except OSError:
+        srv = None
+
     win.show()
-    return app.exec()
+    rc = app.exec()
+    if notifier is not None:
+        notifier.setEnabled(False)
+    if srv is not None:
+        srv.close()
+        try:
+            sock_path.unlink()
+        except OSError:
+            pass
+    return rc
 
 
 if __name__ == "__main__":

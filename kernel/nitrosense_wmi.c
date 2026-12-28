@@ -189,8 +189,8 @@ struct nitro_wmi_event {
 static const struct key_entry nitro_keymap[] = {
 	{ KE_KEY, 0x01, { KEY_WLAN } },
 	{ KE_KEY, 0x12, { KEY_BLUETOOTH } },
-	{ KE_KEY, 0x23, { KEY_PROG3 } },		/* NitroSense / PredatorSense key */
-	{ KE_KEY, 0x29, { KEY_PROG3 } },
+	{ KE_KEY, 0x23, { KEY_PROG1 } },		/* NitroSense / PredatorSense key */
+	{ KE_KEY, 0x29, { KEY_PROG1 } },
 	{ KE_KEY, 0x64, { KEY_SWITCHVIDEOMODE } },
 	{ KE_KEY, 0x82, { KEY_TOUCHPAD_TOGGLE } },
 	{ KE_IGNORE, 0x84, { KEY_KBDILLUMTOGGLE } },

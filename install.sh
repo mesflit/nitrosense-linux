@@ -57,7 +57,10 @@ if [[ ! -f /etc/nitrosense/config.json ]]; then
 fi
 install -Dm644 "$ROOT/systemd/nitrosensed.service" /etc/systemd/system/nitrosensed.service
 install -Dm644 "$ROOT/udev/99-nitrosense.rules" /etc/udev/rules.d/99-nitrosense.rules
+install -Dm644 "$ROOT/udev/90-nitrosense-key.hwdb" /etc/udev/hwdb.d/90-nitrosense-key.hwdb
+systemd-hwdb update
 udevadm control --reload-rules
+udevadm trigger --subsystem-match=input
 
 if [[ "$REPLACE_LINUWU" -eq 1 ]]; then
   echo "[4/5] Configuring blacklist to replace linuwu_sense/acer_wmi..."

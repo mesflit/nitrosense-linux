@@ -13,11 +13,16 @@ Responsibilities:
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import logging
 import os
+import pwd
+import select
 import signal
 import socket
+import struct
+import subprocess
 import sys
 import threading
 import time
@@ -33,12 +38,143 @@ from nitrosense_backend import (
 
 DEFAULT_CONFIG = Path("/etc/nitrosense/config.json")
 DEFAULT_SOCKET = Path("/run/nitrosensed.sock")
+GUI_BIN = "/usr/local/bin/nitrosense-gui"
+
+# Linux evdev input_event (64-bit: timeval sec, usec, u16 type, u16 code, s32 value)
+INPUT_EVENT_FMT = "llHHi"
+INPUT_EVENT_SIZE = struct.calcsize(INPUT_EVENT_FMT)
+EV_KEY = 1
+EV_MSC = 4
+MSC_SCAN = 4
+NITRO_KEYCODES = {
+    148,  # KEY_PROG1 (NitroSense hwdb & WMI mapping)
+    202,  # KEY_PROG3 (legacy WMI mapping)
+    425,  # KEY_PRESENTATION (default Acer hwdb fallback for scancode 0xF5)
+}
+NITRO_SCANCODES = {0xF5, 0xE075}
+TARGET_INPUT_NAMES = (
+    "at translated set 2 keyboard",
+    "acer nitrosense wmi hotkeys",
+    "acer wmi hotkeys",
+)
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [nitrosensed] %(levelname)s: %(message)s",
 )
 log = logging.getLogger("nitrosensed")
+
+
+def _find_graphical_user_env() -> Optional[tuple[pwd.struct_passwd, dict[str, str]]]:
+    """Locate the active local desktop user session and Wayland/X11 environment."""
+    candidates: list[int] = []
+    try:
+        out = subprocess.check_output(
+            ["loginctl", "list-sessions", "--no-legend"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and parts[3].startswith("seat") and parts[1].isdigit():
+                uid = int(parts[1])
+                if uid >= 1000 and uid not in candidates:
+                    candidates.append(uid)
+    except Exception:
+        pass
+
+    for runtime_dir in sorted(glob.glob("/run/user/*")):
+        bn = os.path.basename(runtime_dir)
+        if bn.isdigit():
+            uid = int(bn)
+            if uid >= 1000 and uid not in candidates:
+                candidates.append(uid)
+
+    for uid in candidates:
+        runtime = Path(f"/run/user/{uid}")
+        if not runtime.is_dir():
+            continue
+        wayland_socks = sorted(
+            p.name for p in runtime.glob("wayland-*") if not p.name.endswith(".lock")
+        )
+        bus_sock = runtime / "bus"
+        if not wayland_socks and not bus_sock.exists():
+            continue
+        try:
+            pw = pwd.getpwuid(uid)
+        except KeyError:
+            continue
+
+        env = {
+            "HOME": pw.pw_dir,
+            "USER": pw.pw_name,
+            "LOGNAME": pw.pw_name,
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "XDG_RUNTIME_DIR": str(runtime),
+            "QT_QPA_PLATFORM": "wayland;xcb",
+        }
+        if wayland_socks:
+            env["WAYLAND_DISPLAY"] = wayland_socks[0]
+        if bus_sock.exists():
+            env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus_sock}"
+        if Path("/tmp/.X11-unix/X0").exists():
+            env["DISPLAY"] = ":0"
+        return pw, env
+    return None
+
+
+_spawned_gui_procs: list[subprocess.Popen[Any]] = []
+
+
+def launch_nitrosense_gui() -> None:
+    """Launch or focus nitrosense-gui inside the active graphical user session."""
+    # Reap any previously exited GUI helper processes
+    _spawned_gui_procs[:] = [p for p in _spawned_gui_procs if p.poll() is None]
+
+    gui_cmd = [GUI_BIN] if os.path.exists(GUI_BIN) else [
+        sys.executable,
+        str(Path(__file__).resolve().parent / "nitrosense_gui.py"),
+    ]
+    sess = _find_graphical_user_env()
+    if not sess:
+        log.warning("Nitro key pressed, but no active graphical user session found")
+        return
+    pw, env = sess
+    try:
+        proc = subprocess.Popen(
+            gui_cmd,
+            env=env,
+            user=pw.pw_uid,
+            group=pw.pw_gid,
+            extra_groups=[],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        _spawned_gui_procs.append(proc)
+        log.info("Nitro key pressed -> launched/raised nitrosense-gui for user '%s'", pw.pw_name)
+    except Exception as exc:
+        log.warning("Failed to launch nitrosense-gui for user '%s': %s", pw.pw_name, exc)
+
+
+def _open_nitro_input_fds() -> list[tuple[int, str]]:
+    fds: list[tuple[int, str]] = []
+    for ev_path in sorted(glob.glob("/dev/input/event*")):
+        ev_name = os.path.basename(ev_path)
+        name_file = Path(f"/sys/class/input/{ev_name}/device/name")
+        try:
+            dev_name = name_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if dev_name.lower() in TARGET_INPUT_NAMES:
+            try:
+                fd = os.open(ev_path, os.O_RDONLY | os.O_NONBLOCK)
+                fds.append((fd, f"{ev_path} ({dev_name})"))
+            except OSError as exc:
+                log.debug("Could not open %s: %s", ev_path, exc)
+    return fds
 
 
 def interpolate_curve(temp_c: float, points: list[list[int]]) -> int:
@@ -245,6 +381,43 @@ class NitroSenseDaemon:
             if self.socket_path.exists():
                 self.socket_path.unlink()
 
+    def _watch_nitro_key(self) -> None:
+        fds = _open_nitro_input_fds()
+        if not fds:
+            log.info("Nitro key watcher: no matching keyboard/WMI input devices readable")
+            return
+        log.info("Nitro key watcher listening on: %s", ", ".join(n for _, n in fds))
+        last_trigger = 0.0
+        pending_scan_hit = False
+        try:
+            while not self.stop_event.is_set():
+                rlist, _, _ = select.select([fd for fd, _ in fds], [], [], 0.5)
+                for fd in rlist:
+                    try:
+                        chunk = os.read(fd, INPUT_EVENT_SIZE * 16)
+                    except OSError:
+                        continue
+                    for off in range(0, len(chunk) - INPUT_EVENT_SIZE + 1, INPUT_EVENT_SIZE):
+                        _sec, _usec, ev_type, ev_code, ev_val = struct.unpack_from(
+                            INPUT_EVENT_FMT, chunk, off
+                        )
+                        if ev_type == EV_MSC and ev_code == MSC_SCAN:
+                            pending_scan_hit = ev_val in NITRO_SCANCODES
+                        elif ev_type == EV_KEY and ev_val == 1:
+                            hit = (ev_code in NITRO_KEYCODES) or pending_scan_hit
+                            pending_scan_hit = False
+                            if hit:
+                                now = time.monotonic()
+                                if now - last_trigger >= 0.5:
+                                    last_trigger = now
+                                    launch_nitrosense_gui()
+        finally:
+            for fd, _ in fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
     def run(self) -> int:
         if not self.hw.available():
             log.error("No NitroSense or Acer WMI sysfs interface found. Load nitrosense_wmi first.")
@@ -253,6 +426,8 @@ class NitroSenseDaemon:
         self.apply_initial_features()
         sock_thread = threading.Thread(target=self._serve_socket, daemon=True)
         sock_thread.start()
+        key_thread = threading.Thread(target=self._watch_nitro_key, daemon=True)
+        key_thread.start()
 
         poll = float(self.config.get("fan_curve", {}).get("poll_interval_sec", 2.0))
         while not self.stop_event.is_set():
@@ -262,6 +437,7 @@ class NitroSenseDaemon:
             self.stop_event.wait(poll)
 
         sock_thread.join(timeout=2.0)
+        key_thread.join(timeout=2.0)
         log.info("Shutting down nitrosensed")
         return 0
 

@@ -1,0 +1,17 @@
+# Acer NitroSense key (PS/2 AT scancode E0 75 -> 0xF5, verified from AcerHardwareService.exe)
+# Matches upstream systemd 60-keyboard.hwdb convention for Nitro ANV15-51/52 (prog1 = KEY_PROG1)
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnAcer*:pnNitro*ANV15-41*:*
+ KEYBOARD_KEY_66=micmute
+ KEYBOARD_KEY_f5=prog1
+
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnAcer*:pnNitro*ANV15-42*:*
+ KEYBOARD_KEY_66=micmute
+ KEYBOARD_KEY_f5=prog1
+
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnAcer*:pnNitro*ANV16-*:*
+ KEYBOARD_KEY_66=micmute
+ KEYBOARD_KEY_f5=prog1
+
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnAcer*:pnNitro*ANV14-*:*
+ KEYBOARD_KEY_66=micmute
+ KEYBOARD_KEY_f5=prog1

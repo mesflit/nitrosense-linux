@@ -24,7 +24,7 @@
 ### 2. Kullanıcı Alanı Daemon, CLI ve Masaüstü Arayüzü (`userspace/`)
 - **`nitrosense-gui` (PySide6 / Qt6):** NitroSense 5.2.84'ün `app.asar` paketindeki tasarım dili ve Türkçe etiketlerinden (`tr.json`) uyarlanmış yerel Linux uygulaması. 4 tam işlevli sekme (Ana Sayfa / Çalışma Modu + canlı göstergeler, Fan Kontrolü, 60 saniyelik canlı İzleme grafikleri + GPU OC, Sistem ve Pil + EC klavye arka ışığı), Koyu/Açık tema desteği ve klavye kısayolları (`Ctrl+T`, `Ctrl+R`, `Ctrl+Q`). Uygulama menüsünde **NitroSense Linux** olarak görünür.
 - **`nitrosensectl`:** Canlı durum panosu (`status`, `watch`), profil değiştirme, fan kontrolü, pil/USB/özellik ayarları, klavye aydınlatma ve `Nitro ANV15-41.ini` RTX 4050 OC profilleri (`Quiet: 0/0`, `Balanced: 0/0`, `Performance: +100/+200 MHz`).
-- **`nitrosensed` (`systemd` servisi):** Başlangıçta ayarları geri yükler, AC/Pil geçişinde otomatik profil değiştirir, isteğe bağlı yazılım fan eğrisi (`fan_curve`) ve GPU OC senkronizasyonu (`gpu_oc.enabled`) sunar.
+- **`nitrosensed` (`systemd` servisi):** Başlangıçta ayarları geri yükler, AC/Pil geçişinde otomatik profil değiştirir, fiziksel **Nitro tuşuna (`E0 75` / `KEY_PROG1`)** basıldığında `nitrosense-gui` penceresini doğrudan açar veya öne getirir (tek örnek / single-instance), isteğe bağlı yazılım fan eğrisi (`fan_curve`) ve GPU OC senkronizasyonu (`gpu_oc.enabled`) sunar.
 - **Otomatik Backend Algılama:** `nitrosense_wmi` yüklüyse doğrudan onu kullanır; yüklenmediyse mevcut `linuwu_sense` üzerinden de çalışır.
 
 ## Kurulum
