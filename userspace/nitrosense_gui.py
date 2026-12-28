@@ -58,6 +58,7 @@ from nitrosense_backend import (
     detect_nvidia_pci_id,
     load_config,
 )
+from nitrosense_dts import get_dts_status, set_dts_mode
 
 DEFAULT_SOCKET = Path("/run/nitrosensed.sock")
 DEFAULT_CONFIG = Path("/etc/nitrosense/config.json")
@@ -516,7 +517,8 @@ class NitroSenseWindow(QMainWindow):
             ("Ana Sayfa", 0),
             ("Fan Kontrolü", 1),
             ("İzleme", 2),
-            ("Sistem ve Pil", 3),
+            ("Ses (DTS:X)", 3),
+            ("Sistem ve Pil", 4),
         ]
         for label, idx in nav_items:
             btn = QPushButton(label)
@@ -567,6 +569,7 @@ class NitroSenseWindow(QMainWindow):
         self.pages.addWidget(self._build_home_page())
         self.pages.addWidget(self._build_fan_page())
         self.pages.addWidget(self._build_monitor_page())
+        self.pages.addWidget(self._build_audio_page())
         self.pages.addWidget(self._build_system_page())
         right_layout.addWidget(self.pages, 1)
 
@@ -828,6 +831,81 @@ class NitroSenseWindow(QMainWindow):
         lay.addWidget(oc_card)
 
         return page
+
+    def _build_audio_page(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        container = QWidget()
+        lay = QVBoxLayout(container)
+        lay.setContentsMargins(0, 0, 4, 0)
+        lay.setSpacing(14)
+
+        head_card, head_lay = self._card()
+        h_title = QLabel("DTS:X Ultra Hoparlör Ses İşleme (Acer 1025:1758)")
+        h_title.setObjectName("SectionTitle")
+        head_lay.addWidget(h_title)
+
+        self.dts_status_lbl = QLabel("DTS durumu okunuyor...")
+        self.dts_status_lbl.setObjectName("Muted")
+        self.dts_status_lbl.setWordWrap(True)
+        head_lay.addWidget(self.dts_status_lbl)
+
+        opts_row = QHBoxLayout()
+        self.chk_dts_bass = QCheckBox("TBHDX Bas Güçlendirme")
+        self.chk_dts_bass.setCursor(Qt.PointingHandCursor)
+        self.chk_dts_bass.toggled.connect(self.on_dts_option_changed)
+        opts_row.addWidget(self.chk_dts_bass)
+
+        self.chk_dts_dialog = QCheckBox("Diyalog Netliği (Dialog Enhancement)")
+        self.chk_dts_dialog.setCursor(Qt.PointingHandCursor)
+        self.chk_dts_dialog.toggled.connect(self.on_dts_option_changed)
+        opts_row.addWidget(self.chk_dts_dialog)
+        opts_row.addStretch(1)
+        head_lay.addLayout(opts_row)
+        lay.addWidget(head_card)
+
+        modes_card, modes_lay = self._card()
+        m_title = QLabel("Ses Profilleri (PipeWire filter-chain)")
+        m_title.setObjectName("SectionTitle")
+        modes_lay.addWidget(m_title)
+
+        m_note = QLabel(
+            "XPERI DTS APO4x (1.14.18.0) paketinden çıkarılan 44.1/48 kHz Realtek ALC245 "
+            "biquad hoparlör kalibrasyon profilleri. Kulaklık veya HDMI takıldığında sistem otomatik geçer."
+        )
+        m_note.setObjectName("Muted")
+        m_note.setWordWrap(True)
+        modes_lay.addWidget(m_note)
+
+        self.dts_mode_group = QButtonGroup(self)
+        self.dts_mode_group.setExclusive(True)
+        self.dts_mode_buttons: dict[str, QPushButton] = {}
+        dts_grid = QGridLayout()
+        dts_grid.setSpacing(10)
+        dts_entries = [
+            ("off", "Kapalı (Ham Ses)", "DTS filtresini devre dışı bırakır"),
+            ("music", "Müzik", "Dengeli bas ve temiz tizler (9 biquad)"),
+            ("movie", "Film", "Sinematik alt orta dolgunluk ve diyalog (10 biquad)"),
+            ("voice", "Ses", "Konuşma ve toplantı için vokal odaklı (10 biquad)"),
+            ("strategy", "Oyun: Strateji", "Dengeli sahne ve net uyarı sesleri (7 biquad)"),
+            ("rpg", "Oyun: RPG", "Geniş atmosfer ve orkestral gövde (8 biquad)"),
+            ("shooter", "Oyun: Nişancı", "Ayak sesi ve tiz yön vurgusu (10 biquad)"),
+            ("custom", "Özel", "Temel nötr hoparlör kalibrasyonu (9 biquad)"),
+        ]
+        for idx, (key, title, desc) in enumerate(dts_entries):
+            btn = QPushButton(f"{title}\n{desc}")
+            btn.setProperty("modeCard", True)
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, k=key: self.on_select_dts_mode(k))
+            self.dts_mode_group.addButton(btn)
+            self.dts_mode_buttons[key] = btn
+            dts_grid.addWidget(btn, idx // 2, idx % 2)
+        modes_lay.addLayout(dts_grid)
+        lay.addWidget(modes_card)
+        lay.addStretch(1)
+        scroll.setWidget(container)
+        return scroll
 
     def _build_system_page(self) -> QWidget:
         scroll = QScrollArea()
@@ -1131,6 +1209,19 @@ class NitroSenseWindow(QMainWindow):
 
             is_native = st["backend"] == "nitrosense_wmi"
             self.btn_kb_apply.setEnabled(is_native)
+
+            # DTS:X Ultra PipeWire status
+            dts = get_dts_status()
+            active_dts = dts.get("mode", "off")
+            sink_txt = dts.get("target_sink") or "Otomatik"
+            self.dts_status_lbl.setText(
+                f"Aktif Mod: {active_dts.upper()} | PipeWire Servisi: "
+                f"{'Çalışıyor' if dts.get('service_running') else 'Durduruldu'} | Hedef: {sink_txt}"
+            )
+            self.chk_dts_bass.setChecked(bool(dts.get("bass_boost", True)))
+            self.chk_dts_dialog.setChecked(bool(dts.get("dialog", False)))
+            for k, b in self.dts_mode_buttons.items():
+                b.setChecked(k == active_dts)
         finally:
             self._syncing_ui = False
 
@@ -1141,6 +1232,29 @@ class NitroSenseWindow(QMainWindow):
         else:
             chk.setEnabled(True)
             chk.setChecked(val == "1")
+
+    def on_select_dts_mode(self, mode: str) -> None:
+        if self._syncing_ui:
+            return
+        bass = None if mode == "off" else self.chk_dts_bass.isChecked()
+        dialog = None if mode == "off" else self.chk_dts_dialog.isChecked()
+        # Use mode defaults when switching from off -> mode
+        if get_dts_status().get("mode") == "off" and mode != "off":
+            bass = None
+            dialog = None
+        ok, msg = set_dts_mode(mode, bass_boost=bass, dialog=dialog)
+        self.show_banner(msg, error=not ok)
+        self.refresh_state()
+
+    def on_dts_option_changed(self, _checked: bool) -> None:
+        if self._syncing_ui:
+            return
+        cur = get_dts_status().get("mode", "off")
+        if cur == "off":
+            return
+        ok, msg = set_dts_mode(cur, bass_boost=self.chk_dts_bass.isChecked(), dialog=self.chk_dts_dialog.isChecked())
+        self.show_banner(msg, error=not ok)
+        self.refresh_state()
 
     def on_select_profile(self, key: str) -> None:
         if self._syncing_ui:

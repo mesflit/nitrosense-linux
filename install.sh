@@ -35,9 +35,11 @@ fi
 
 echo "[3/5] Installing userspace daemon, CLI, GUI, config, and udev/systemd files..."
 install -Dm755 "$ROOT/userspace/nitrosense_backend.py" /usr/local/lib/nitrosense/nitrosense_backend.py
+install -Dm755 "$ROOT/userspace/nitrosense_dts.py" /usr/local/lib/nitrosense/nitrosense_dts.py
 install -Dm755 "$ROOT/userspace/nitrosensed.py" /usr/local/lib/nitrosense/nitrosensed.py
 install -Dm755 "$ROOT/userspace/nitrosensectl.py" /usr/local/lib/nitrosense/nitrosensectl.py
 install -Dm755 "$ROOT/userspace/nitrosense_gui.py" /usr/local/lib/nitrosense/nitrosense_gui.py
+install -Dm644 "$ROOT/audio/dts_profiles_10251758.json" /usr/local/share/nitrosense/dts_profiles_10251758.json
 
 cat <<'WRAP' > /usr/local/bin/nitrosensed
 #!/usr/bin/env bash

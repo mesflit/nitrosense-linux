@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-nitrosensed — Acer NitroSense Linux background daemon.
+nitrosensed - Acer NitroSense Linux background daemon.
 
 Responsibilities:
 - Restores saved NitroSense settings on startup

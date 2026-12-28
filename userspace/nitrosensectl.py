@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-nitrosensectl — CLI controller and live monitor for Acer NitroSense on Linux.
+nitrosensectl - CLI controller and live monitor for Acer NitroSense on Linux.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from nitrosense_backend import (
     detect_nvidia_pci_id,
     load_config,
 )
+from nitrosense_dts import get_dts_status, set_dts_mode
 
 DEFAULT_SOCKET = Path("/run/nitrosensed.sock")
 DEFAULT_CONFIG = Path("/etc/nitrosense/config.json")
@@ -53,7 +54,7 @@ def render_status(st: dict[str, Any]) -> str:
     gpu = st.get("gpu")
 
     lines = [
-        f"Acer NitroSense Linux — {dmi['product']} (BIOS {dmi['bios']}, Board {dmi['board']})",
+        f"Acer NitroSense Linux - {dmi['product']} (BIOS {dmi['bios']}, Board {dmi['board']})",
         f"Backend : {st['backend']} ({st['sysfs_path']})",
         "-" * 68,
         f"Power   : AC={'Online' if pwr['ac_online'] else 'Battery'} | "
@@ -155,6 +156,16 @@ def main() -> int:
 
     oc_p = sub.add_parser("gpu-oc", help="Manage Nitro ANV15-41.ini NVIDIA GPU OC offsets")
     oc_p.add_argument("action", choices=["status", "apply", "reset"])
+
+    au_p = sub.add_parser("audio", help="Control XPERI DTS:X Ultra PipeWire speaker DSP")
+    au_p.add_argument(
+        "mode",
+        nargs="?",
+        default="status",
+        choices=["status", "off", "music", "movie", "voice", "strategy", "rpg", "shooter", "custom"],
+    )
+    au_p.add_argument("--bass", choices=["on", "off"], default=None, help="Override TBHDX bass enhancement")
+    au_p.add_argument("--dialog", choices=["on", "off"], default=None, help="Override Dialog Enhancement")
 
     args = parser.parse_args()
     hw = NitroSenseBackend()
@@ -276,6 +287,24 @@ def main() -> int:
             finally:
                 nvml.close()
         return 0
+
+    if args.cmd == "audio":
+        if args.mode == "status":
+            st = get_dts_status()
+            if args.json:
+                print(json.dumps(st, indent=2, ensure_ascii=False))
+            else:
+                print(f"DTS:X Ultra (Acer 1025:1758) : {st['mode']} (service={'running' if st['service_running'] else 'stopped'})")
+                print(f"Target Speaker Sink         : {st['target_sink'] or 'auto'}")
+                print(f"TBHDX Bass Boost            : {'ON' if st['bass_boost'] else 'OFF'}")
+                print(f"Dialog Enhancement          : {'ON' if st['dialog'] else 'OFF'}")
+                print(f"Available Modes             : off, {', '.join(st['available_modes'])}")
+            return 0
+        bass = None if args.bass is None else (args.bass == "on")
+        dialog = None if args.dialog is None else (args.dialog == "on")
+        ok, msg = set_dts_mode(args.mode, bass_boost=bass, dialog=dialog)
+        print(msg)
+        return 0 if ok else 1
 
     return 0
 

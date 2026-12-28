@@ -59,3 +59,13 @@ Extracted directly from `AgentService/driver/x64/Nitro ANV15-41.ini`:
 | `10de:28a1` (RTX 4050 Mobile — this machine) | +0 / +0 MHz | +0 / +0 MHz | +100 / +200 MHz |
 | `10de:25ac` (RTX 3050 Mobile) | +0 / +0 MHz | +0 / +0 MHz | +100 / +0 MHz |
 | `10de:25ad` (RTX 3050 6GB Mobile) | +0 / +0 MHz | +0 / +0 MHz | +100 / +200 MHz |
+
+## 5. XPERI DTS:X Ultra (`Acer10251758`) Speaker Calibration Binary Format
+
+Extracted from `XPERI DTS_XPERI_1.14.18.0_W11x64.zip` (`Acer10251758`, matching Realtek ALC245 Subsystem ID `0x10251758`):
+- `dts_apo4_oem_config_10251758.xml`: maps 7 `APO4-Internal Stereo` modes (`Music`, `Movie`, `Voice`, `Game1..3`, `Custom Audio`) to their 44.1 kHz / 48 kHz GPEQ blobs, TBHDX speaker size/bass level, Dialog Enhancement (`DE`), and MBHL boost (`+6.9..+7.0 dB`).
+- `dts_gpeq_mode*_{44k,48k}_10251758.bin` (4720 bytes = 2 channels x 2360 bytes):
+  - Header (`offset 0..7`): `u32 total_order` (`2 * N_biquads`), `u32 reserved`
+  - Biquad stages (`offset 8 + 24*i`): `<Iiiiii` = `(shift, b0, b1, b2, -a1, -a2)` in fixed-point Q(32-shift) (typically `shift=2` -> Q30, `scale = 2^30`).
+  - Converted directly to PipeWire built-in `bq_raw` dual-rate (`44100` / `48000`) filter-chain nodes in `audio/dts_profiles_10251758.json`.
+- `DES Driver 1.0.0.3020` (`ADESv2Svc.exe`, `FUB.exe`): verified as Windows Store telemetry/registration helper (`ResponseToXSense`, UEFI `AcerDeviceEnablingServiceFlag`); no Linux hardware driver required.
