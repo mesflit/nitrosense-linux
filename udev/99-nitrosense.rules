@@ -1,2 +1,2 @@
 # Grant wheel group write access to NitroSense sysfs attributes
-ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="nitrosense", RUN+="/bin/sh -c 'chgrp -R wheel /sys/devices/platform/nitrosense && chmod -R g+w /sys/devices/platform/nitrosense'"
+ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="nitrosense", RUN+="/bin/sh -c 'chgrp -R wheel /sys/devices/platform/nitrosense && chmod -R g+w /sys/devices/platform/nitrosense; [ -e /sys/firmware/acpi/platform_profile ] && chgrp wheel /sys/firmware/acpi/platform_profile && chmod g+w /sys/firmware/acpi/platform_profile || true'"

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import grp
 import json
 import logging
 import os
@@ -142,12 +143,16 @@ def launch_nitrosense_gui() -> None:
         return
     pw, env = sess
     try:
+        user_groups = os.getgrouplist(pw.pw_name, pw.pw_gid)
+    except Exception:
+        user_groups = [pw.pw_gid]
+    try:
         proc = subprocess.Popen(
             gui_cmd,
             env=env,
             user=pw.pw_uid,
             group=pw.pw_gid,
-            extra_groups=[],
+            extra_groups=user_groups,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -355,7 +360,18 @@ class NitroSenseDaemon:
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(str(self.socket_path))
-        os.chmod(self.socket_path, 0o660)
+        sock_gid = None
+        for grp_name in ("wheel", "sudo"):
+            try:
+                sock_gid = grp.getgrnam(grp_name).gr_gid
+                break
+            except KeyError:
+                continue
+        if sock_gid is not None:
+            os.chown(self.socket_path, 0, sock_gid)
+            os.chmod(self.socket_path, 0o660)
+        else:
+            os.chmod(self.socket_path, 0o666)
         srv.listen(8)
         srv.settimeout(1.0)
         log.info("Listening on %s (backend=%s)", self.socket_path, self.hw.backend)
