@@ -1,0 +1,20 @@
+# Kernel build artifacts
+kernel/*.o
+kernel/*.ko
+kernel/*.mod
+kernel/*.mod.c
+kernel/*.order
+kernel/*.symvers
+kernel/.*.cmd
+kernel/.tmp_versions/
+kernel/.module-common.o
+
+# Python bytecode
+**/__pycache__/
+*.pyc
+*.pyo
+
+# Local backups & OS files
+*.swp
+*~
+.DS_Store

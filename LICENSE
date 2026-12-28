@@ -1,0 +1,12 @@
+GNU GENERAL PUBLIC LICENSE
+Version 2, June 1991
+
+This project (nitrosense-linux: Linux kernel WMI/EC driver, daemon, CLI, and
+PySide6 desktop GUI) is licensed under the GNU General Public License v2.0
+or later (SPDX-License-Identifier: GPL-2.0-or-later).
+
+See https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html for the full
+license text.
+
+Acer, Nitro, NitroSense, and Predator are trademarks of Acer Inc. This is an
+independent, clean-room community Linux port with no affiliation with Acer Inc.

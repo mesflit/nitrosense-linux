@@ -1,0 +1,64 @@
+{
+  "model": "Nitro ANV15-41",
+  "source": "NitroSense 5.2.84 (Nitro ANV15-41.ini)",
+  "profiles": {
+    "ac_default": "balanced",
+    "battery_default": "eco",
+    "auto_switch_on_power": true
+  },
+  "features": {
+    "battery_limiter": null,
+    "usb_charging": null,
+    "backlight_timeout": null,
+    "lcd_overdrive": null,
+    "boot_animation_sound": null,
+    "win_key_lock": null
+  },
+  "fan_curve": {
+    "enabled": false,
+    "poll_interval_sec": 2.0,
+    "hysteresis_c": 3,
+    "cpu_points": [
+      [45, 25],
+      [55, 35],
+      [65, 50],
+      [75, 70],
+      [85, 90],
+      [92, 100]
+    ],
+    "gpu_points": [
+      [45, 20],
+      [55, 35],
+      [65, 55],
+      [75, 75],
+      [82, 95],
+      [88, 100]
+    ]
+  },
+  "gpu_oc": {
+    "enabled": false,
+    "sync_with_profile": true,
+    "pci_profiles": {
+      "10de:28a0": {
+        "quiet":       { "core_mhz": 0,   "mem_mhz": 0 },
+        "balanced":    { "core_mhz": 0,   "mem_mhz": 0 },
+        "performance": { "core_mhz": 100, "mem_mhz": 200 }
+      },
+      "10de:28a1": {
+        "quiet":       { "core_mhz": 0,   "mem_mhz": 0 },
+        "balanced":    { "core_mhz": 0,   "mem_mhz": 0 },
+        "performance": { "core_mhz": 100, "mem_mhz": 200 }
+      },
+      "10de:25ac": {
+        "quiet":       { "core_mhz": 0,   "mem_mhz": 0 },
+        "balanced":    { "core_mhz": 0,   "mem_mhz": 0 },
+        "performance": { "core_mhz": 100, "mem_mhz": 0 }
+      },
+      "10de:25ad": {
+        "quiet":       { "core_mhz": 0,   "mem_mhz": 0 },
+        "balanced":    { "core_mhz": 0,   "mem_mhz": 0 },
+        "performance": { "core_mhz": 100, "mem_mhz": 200 }
+      }
+    }
+  }
+}

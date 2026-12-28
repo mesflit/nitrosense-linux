@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=NitroSense Linux
+GenericName=Acer Nitro Hardware Control
+Comment=Acer NitroSense 5.2.84 Linux port: fan, thermal profiles, battery, and sensors
+Exec=/usr/local/bin/nitrosense-gui
+Icon=preferences-system-performance
+Terminal=false
+Categories=System;Settings;HardwareSettings;
+Keywords=Acer;Nitro;NitroSense;Fan;Thermal;Battery;
