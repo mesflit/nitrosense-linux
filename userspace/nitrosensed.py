@@ -121,8 +121,9 @@ def _find_graphical_user_env() -> Optional[tuple[pwd.struct_passwd, dict[str, st
             env["WAYLAND_DISPLAY"] = wayland_socks[0]
         if bus_sock.exists():
             env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus_sock}"
-        if Path("/tmp/.X11-unix/X0").exists():
-            env["DISPLAY"] = ":0"
+        x11_socks = sorted(Path("/tmp/.X11-unix").glob("X*")) if Path("/tmp/.X11-unix").is_dir() else []
+        if x11_socks:
+            env["DISPLAY"] = f":{x11_socks[0].name[1:]}"
         return pw, env
     return None
 

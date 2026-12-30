@@ -28,11 +28,9 @@ else()
 
     if(BAMBOO_SOURCE_DIR AND EXISTS "${BAMBOO_SOURCE_DIR}/CMakeLists.txt")
         message(STATUS "Building BamboUI from local source: ${BAMBOO_SOURCE_DIR}")
-        set(BAMBOO_VENDOR_DEPS OFF CACHE BOOL "" FORCE)
         add_subdirectory("${BAMBOO_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/bamboui" EXCLUDE_FROM_ALL)
     else()
         include(FetchContent)
-        set(BAMBOO_VENDOR_DEPS OFF CACHE BOOL "" FORCE)
         FetchContent_Declare(bamboui
             GIT_REPOSITORY https://github.com/Scrakk-Team/bamboui.git
             GIT_TAG main
@@ -55,7 +53,7 @@ add_executable(nitrosense-gui
     src/main.cpp
     ${NITROSENSE_COMMON_SOURCES}
 )
-target_link_libraries(nitrosense-gui PRIVATE bamboo Threads::Threads)
+target_link_libraries(nitrosense-gui PRIVATE bamboo Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(nitrosense-gui PRIVATE -Wall -Wextra -Wno-unused-parameter)
 set_target_properties(nitrosense-gui PROPERTIES
     BUILD_RPATH "$ORIGIN:${BAMBOO_BUILD_DIR}"

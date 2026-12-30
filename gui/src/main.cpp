@@ -5,14 +5,59 @@
 
 #include <bamboo/bamboo.hpp>
 
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <filesystem>
 #include <memory>
+#include <string>
 
 using namespace bamboo;
+
+namespace {
+
+// BamboUI's Linux backend currently expects an X11/XWayland GLFW platform;
+// running under native Wayland causes a SIGSEGV inside Xlib/Dawn surface
+// paths. Prefer X11/XWayland automatically (discovering /tmp/.X11-unix/X*
+// if DISPLAY is unset) unless the user explicitly sets NITROSENSE_WAYLAND=1.
+void configure_glfw_platform() {
+    const char* force_wl = std::getenv("NITROSENSE_WAYLAND");
+    if (force_wl && std::strcmp(force_wl, "1") == 0) return;
+
+    const char* display = std::getenv("DISPLAY");
+    if (!display || !*display) {
+        std::error_code ec;
+        if (std::filesystem::exists("/tmp/.X11-unix", ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator("/tmp/.X11-unix", ec)) {
+                const std::string name = entry.path().filename().string();
+                if (name.size() >= 2 && name[0] == 'X') {
+                    const std::string disp = ":" + name.substr(1);
+                    setenv("DISPLAY", disp.c_str(), 1);
+                    display = std::getenv("DISPLAY");
+                    break;
+                }
+            }
+        }
+    }
+    if (!display || !*display) return;
+
+    using GlfwInitHintFn = void (*)(int, int);
+    auto* init_hint = reinterpret_cast<GlfwInitHintFn>(dlsym(RTLD_DEFAULT, "glfwInitHint"));
+    if (init_hint) {
+        constexpr int kGlfwPlatform = 0x00050003;
+        constexpr int kGlfwPlatformX11 = 0x00060004;
+        init_hint(kGlfwPlatform, kGlfwPlatformX11);
+    }
+}
+
+} // namespace
 
 int main() {
     if (nitrosense::BackendClient::try_raise_existing_instance()) {
         return 0;
     }
+
+    configure_glfw_platform();
 
     auto app = std::make_shared<nitrosense::AppState>();
     app->start_background_services();
