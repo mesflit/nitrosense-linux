@@ -14,6 +14,11 @@ kernel/.module-common.o
 *.pyc
 *.pyo
 
+# Native BamboUI C++ build artifacts
+gui/build/
+gui/cmake-build-*/
+third_party/
+
 # Local backups & OS files
 *.swp
 *~
