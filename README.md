@@ -21,37 +21,12 @@
 - **WMI Olayları (`APGeEvent`):** NitroSense/Mode tuşu ile profil döngüsü, AC/Battery Boost bildirimleri (`allow_coexist=1` ile mevcut `linuwu_sense` yüklüyken dahi güvenli çalışma).
 - **CachyOS Clang/LLVM + DKMS:** Kernel `.config` dosyasında `CONFIG_CC_IS_CLANG=y` algılayıp otomatik `LLVM=1` ile derler.
 
-### 2. Yerel BamboUI (C++20 / WebGPU) Masaüstü Arayüzü, Daemon, CLI ve DTS:X Ses (`gui/`, `userspace/`, `audio/`)
-- **`nitrosense-gui` (BamboUI / C++20 / Dawn WebGPU):** [BamboUI](https://bamboui.art/) üzerine sıfırdan yazılmış %100 GPU hızlandırmalı yerel C++20 masaüstü uygulaması (`gui/`). Doğrudan POSIX Unix socket (`/run/nitrosensed.sock`) JSON-RPC ve sysfs geri dönüş (fallback) desteğiyle düşük gecikmeli çalışır.
-  - **5 Tam İşlevli Kontrol Modülü:**
-    1. **Ana Sayfa:** Güç/AC/Pil/Battery Boost özeti, donanım destekli WMI çalışma profilleri, GPU hızlandırmalı `Canvas2D` dairesel sıcaklık/RPM göstergeleri ve canlı ayrık NVIDIA GPU telemetrisi.
-    2. **Fan Kontrolü:** `Oto` / `Maks` / `Özel` mod geçişi, CPU ve GPU özel fan yüzdesi sürgüleri, canlı CPU/GPU sıcaklık işaretçili `Canvas2D` sıcaklık-fan eğrisi grafiği ve 6 noktalı histerezisli eğri editörü.
-    3. **İzleme ve GPU:** Duraklat/Devam Et kontrollü 60 örneklik canlı sıcaklık ve fan RPM `Canvas2D` grafikleri, NVIDIA NVML güç limiti (VBIOS kilit algılamalı), çekirdek/bellek saat offseti ve `Nitro ANV15-41.ini` OC senkronizasyonu.
-    4. **Ses (DTS:X):** PipeWire `filter-chain` durum çubuğu, TBHDX bas ve Diyalog Netliği anahtarları, 9 adet DTS:X profili (Kulaklık/Harici çıkış dahil) ve 10-Bant DTS Eagle-GEQ (32 Hz - 16 kHz) dikey sürgü bankası.
-    5. **Sistem ve Pil:** Oyun Algılama Otomasyonu (`Auto Game Mode`: `gamemoded` ve süreç izleme), %80 pil sınırlayıcı, pil kalibrasyonu, USB şarj kesme eşiği, NitroSense 5.2.84 WMI donanım anahtarları ve yerleşik BamboUI HSV renk seçicili EC klavye arka ışığı kontrolü.
-  - **Tema ve Erişilebilirlik:** WCAG AA kontrast doğrulamalı Koyu ve Açık tema desteği, tam klavye navigasyonu (`1`-`5` modül geçişi, `Tab`/`Shift+Tab` + `Enter`, `Ctrl+T` tema, `Ctrl+R` yenile, `Ctrl+Q` çıkış, `Escape` bildirim kapatma) ve fiziksel Nitro tuşu için tek-örnek (single-instance) pencere odaklama.
+### 2. Kullanıcı Alanı Daemon, CLI, DTS:X Ses ve Masaüstü Arayüzü (`userspace/` & `audio/`)
+- **`nitrosense-gui` (PySide6 / Qt6):** NitroSense 5.2.84'ün `app.asar` paketindeki tasarım dili ve Türkçe etiketlerinden (`tr.json`) uyarlanmış yerel Linux uygulaması. Özel SVG simgesi (`desktop/nitrosense.svg`), KDE/Wayland sistem tepsisi hızlı menüsü, 5 tam işlevli sekme (Ana Sayfa / Çalışma Modu + canlı göstergeler, Fan Kontrolü + **Grafiksel Sıcaklık Fan Eğrisi Editörü**, 60 saniyelik canlı İzleme grafikleri + **NVIDIA NVML Güç Limiti ve Saat Offseti Kontrolü**, **Ses (DTS:X Ultra + 10-Bant Eagle-GEQ + Kulaklık/Harici Çıkış)**, Sistem ve Pil + **Oyun Algılama Otomasyonu (Auto Game Mode)** + EC klavye arka ışığı), Koyu/Açık tema desteği ve klavye kısayolları (`Ctrl+T`, `Ctrl+R`, `Ctrl+Q`). Uygulama menüsünde **NitroSense Linux** olarak görünür.
 - **XPERI DTS:X Ultra PipeWire DSP (`audio/dts_profiles_10251758.json` & `nitrosense_dts.py`):** `XPERI DTS 1.14.18.0` paketinin `Acer10251758` klasöründen (`Realtek ALC245`, `1025:1758`) çıkarılan 7 adet 44.1/48 kHz Q30 biquad hoparlör kalibrasyon profili (`music`, `movie`, `voice`, `strategy`, `rpg`, `shooter`, `custom`), harici/kulaklık nötr profili (`headphone`), **10-Bant Grafik Ekolayzır (32 Hz - 16 kHz)**, TBHDX bas ve Diyalog Netliği desteği; harici LADSPA/LV2 eklentisi gerektirmeden doğrudan PipeWire yerleşik `bq_raw` ve `bq_peaking` motorlarıyla çalışır.
 - **`nitrosensectl`:** Canlı durum panosu (`status`, `watch`), profil değiştirme, fan kontrolü, DTS ses ve 10-bant EQ yönetimi (`audio`), pil/USB/özellik ayarları, klavye aydınlatma ve `Nitro ANV15-41.ini` RTX 4050 OC profilleri (`Quiet: 0/0`, `Balanced: 0/0`, `Performance: +100/+200 MHz`).
 - **`nitrosensed` (`systemd` servisi):** Başlangıçta ayarları geri yükler, AC/Pil geçişinde otomatik profil değiştirir, fiziksel **Nitro tuşuna (`E0 75` / `KEY_PROG1`)** basıldığında `nitrosense-gui` penceresini doğrudan açar veya öne getirir (tek örnek / single-instance), sıcaklığa göre yazılım fan eğrisi (`fan_curve`), NVML GPU güç limiti / OC senkronizasyonu (`gpu_oc`) ve **Oyun Algılama Otomasyonu (`game_mode`: `gamemoded` veya süreç listesi)** sunar.
 - **Otomatik Backend Algılama:** `nitrosense_wmi` yüklüyse doğrudan onu kullanır; yüklenmediyse mevcut `linuwu_sense` üzerinden de çalışır.
-
-## BamboUI Arayüzünü Bağımsız Derleme
-
-Gereksinimler: CMake >= 3.22, Ninja, C++20 derleyici (GCC/Clang), GLFW 3, FreeType, HarfBuzz, ICU ve Vulkan sürücüsü (Dawn WebGPU otomatik indirilir).
-
-```bash
-cmake -S gui -B gui/build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build gui/build --target nitrosense-gui -j "$(nproc)"
-./gui/build/nitrosense-gui
-```
-
-Mevcut yerel bir BamboUI derlemesi varsa hızlı derleme için:
-```bash
-cmake -S gui -B gui/build -G Ninja \
-  -DBAMBOO_SOURCE_DIR=/yol/bamboui \
-  -DBAMBOO_BUILD_DIR=/yol/bamboui/build
-cmake --build gui/build --target nitrosense-gui -j "$(nproc)"
-```
 
 ## Kurulum
 
